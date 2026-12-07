@@ -1,8 +1,8 @@
 // ==WindhawkMod==
-// @id              compact-notifications
-// @name            Compact Notifications
-// @description     Replaces Windows notification banners with compact chat-style cards: avatar, sender and a few lines of text
-// @version         1.2
+// @id              compact-notifications-fork
+// @name            Compact Notifications (fork)
+// @description     Replaces Windows notification banners with compact chat-style cards: avatar, sender and a few lines of text. Fork adds top/bottom middle positions.
+// @version         1.2-center
 // @author          Wheatlay
 // @github          https://github.com/Wheatlay
 // @license         GPL-3.0
@@ -53,7 +53,7 @@ cards with a round avatar, the sender in bold and up to a few lines of text, sli
   and text colors, distance from the screen edge.
 * **Avatars**: on or off, circle, rounded square or square, the app's name before the sender.
 * **Animation**: on or off, playful or plain, speed, how many cards show at once.
-* **Position**: monitor and corner.
+* **Position**: monitor and corner, or the top or bottom middle of the screen (this fork).
 * **Sound**: when the card shows, as Windows plays it, or none; your own sound file.
 * **Per-app rules**: for a single app (by the name shown on its notifications), hide the buttons, the reply
   box or the avatar, or don't show cards for it at all; its notifications still go to the notification center.
@@ -154,9 +154,11 @@ banners back.
     $options:
     - cursor: The one with the mouse pointer
     - primary: The primary monitor
-  - corner: bottomRight
+  - corner: topCenter
     $name: Corner
     $options:
+    - topCenter: Top middle
+    - bottomCenter: Bottom middle
     - bottomRight: Bottom right
     - topRight: Top right
     - bottomLeft: Bottom left
@@ -1905,6 +1907,7 @@ struct Settings {
     int maxCards = 5;
     bool cursorMonitor = true;
     bool top = false, left = false;  // corner
+    bool center = false;             // top or bottom middle of the screen (left is false then)
     bool showActions = true;
     bool highlightPriority = true;
     bool copyCodes = true;
@@ -1961,6 +1964,7 @@ void LoadSettings() {
     std::wstring corner = StringSetting(L"position.corner");
     s.top = corner.rfind(L"top", 0) == 0;
     s.left = corner.find(L"Left") != std::wstring::npos;
+    s.center = corner.find(L"Center") != std::wstring::npos;
     s.showActions = Wh_GetIntSetting(L"behavior.showActions") != 0;
     s.highlightPriority = Wh_GetIntSetting(L"behavior.highlightPriority") != 0;
     s.copyCodes = Wh_GetIntSetting(L"behavior.copyCodes") != 0;
@@ -2031,7 +2035,8 @@ void LoadSettings() {
     Log(L"Settings: theme %d, size %d%%, %d lines, width %d, %s monitor, corner %s%s, actions %d, priority %d #%06X, "
         L"%d rules",
         (int)s.theme, (int)(s.zoom * 100 + 0.5f), (int)s.maxLines, (int)s.width,
-        s.cursorMonitor ? L"cursor" : L"primary", s.top ? L"top" : L"bottom", s.left ? L"Left" : L"Right",
+        s.cursorMonitor ? L"cursor" : L"primary", s.top ? L"top" : L"bottom",
+        s.center ? L"Center" : s.left ? L"Left" : L"Right",
         s.showActions, s.highlightPriority, s.priorityColor, (int)s.rules.size());
 }
 
@@ -2963,6 +2968,14 @@ bool Render() {
             float in = EaseOut(Progress(now - card.shownAt, g_settings.inMs));
             float alpha = card.goneAt ? 1 - Progress(now - card.goneAt, g_settings.outMs) : 1.0f;
             animating |= in < 1;
+            if (g_settings.center) {
+                // Middle of the screen: slide in from the top or bottom edge instead of the side.
+                float drop = (1 - in) * (g_settings.top ? card.top + card.height : heightDip - card.top);
+                g_target->SetTransform(D2D1::Matrix3x2F::Translation(0, g_settings.top ? -drop : drop));
+                DrawCard(card, (int)i, kPad, alpha);
+                g_target->SetTransform(D2D1::Matrix3x2F::Identity());
+                continue;
+            }
             float slide = (1 - in) * cardWidth * 1.1f;
             DrawCard(card, (int)i, kPad + (g_settings.left ? -slide : slide), alpha);
             continue;
@@ -2981,10 +2994,13 @@ bool Render() {
             turn = Keyframes(in, {{0, 8}, {0.6f, -1.5f}, {1, 0}});
             alpha = Keyframes(in, {{0, 0}, {0.6f, 1}, {1, 1}});
         }
-        if (g_settings.left != g_settings.top) {
+        if (g_settings.center) {
+            turn = 0;  // grows straight out of the middle of the edge
+        } else if (g_settings.left != g_settings.top) {
             turn = -turn;  // tilt away from the screen corner on either side
         }
-        D2D1_POINT_2F origin{g_settings.left ? kPad : kPad + cardWidth, g_settings.top ? card.top : card.top + card.height};
+        float originX = g_settings.center ? kPad + cardWidth / 2 : g_settings.left ? kPad : kPad + cardWidth;
+        D2D1_POINT_2F origin{originX, g_settings.top ? card.top : card.top + card.height};
         g_target->SetTransform(D2D1::Matrix3x2F::Scale(pop, pop, origin) * D2D1::Matrix3x2F::Rotation(turn, origin));
         DrawCard(card, (int)i, kPad, std::clamp(alpha, 0.0f, 1.0f));
         g_target->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -2993,7 +3009,9 @@ bool Render() {
 
     RECT work = WorkArea();
     LONG margin = (LONG)(g_settings.margin * Scale() / g_settings.zoom + 0.5f);  // screen pixels, not zoomed
-    POINT dst{g_settings.left ? work.left + margin : work.right - size.cx - margin,
+    POINT dst{g_settings.center ? work.left + (work.right - work.left - size.cx) / 2
+              : g_settings.left ? work.left + margin
+                                : work.right - size.cx - margin,
               g_settings.top ? work.top + margin : work.bottom - size.cy - margin};
     POINT src{0, 0};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
