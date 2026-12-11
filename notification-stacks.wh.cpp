@@ -1,26 +1,34 @@
 // ==WindhawkMod==
-// @id              compact-notifications-fork
-// @name            Compact Notifications (fork)
-// @description     Replaces Windows notification banners with compact chat-style cards: avatar, sender and a few lines of text. Fork adds top/bottom middle positions.
-// @version         1.2-center
-// @author          Wheatlay
-// @github          https://github.com/Wheatlay
+// @id              notification-stacks
+// @name            Notification Stacks
+// @description     Phone-style notification cards that stack by app, show together after the screen was off and ping less. A fork of Compact Notifications by Wheatlay.
+// @version         1.0
+// @author          gabekao
+// @github          https://github.com/gabekao
 // @license         GPL-3.0
 // @include         ShellExperienceHost.exe
 // @include         explorer.exe
 // @compilerOptions -lole32 -loleaut32 -ld2d1 -ldwrite -lshcore -lgdi32 -lwindowscodecs -ladvapi32 -lshell32 -ldwmapi -lwinmm
 // ==/WindhawkMod==
 
+// A fork of "Compact Notifications" 1.2 by Wheatlay (https://github.com/Wheatlay/compact-notifications, GPL-3.0).
+// Parts marked "fork" are the changes: stacks, the batch after the screen was off, notification cooldown, Start menu
+// icons, top and bottom middle positions.
 // The banner detection idea comes from the "Toast auto-dismiss" mod by nikitor32 (GPL-3.0),
 // the way the banner window is told apart from other shell windows from "Notifications placement" by m417z (GPL-3.0),
 // so this file is GPL-3.0 as well.
 
 // ==WindhawkModReadme==
 /*
-# Compact Notifications
+# Notification Stacks
 
-Replaces Windows toast banners with compact chat-style cards: black (or white) rounded
-cards with a round avatar, the sender in bold and up to a few lines of text, sliding in from the screen edge.
+Replaces Windows toast banners with compact chat-style cards that behave like a phone's: notifications from one
+app stack into a single card, everything that came while the screen was off shows together when it is back on, and
+an app that keeps sending gets quieter. Black (or white) rounded cards with a round avatar, the sender in bold and
+up to a few lines of text.
+
+A fork of [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which does the
+cards; "this fork" below marks what was added. Don't turn on both mods at once.
 
 ![Cards](https://raw.githubusercontent.com/Wheatlay/compact-notifications/master/docs/screenshot.png)
 
@@ -46,6 +54,9 @@ cards with a round avatar, the sender in bold and up to a few lines of text, sli
   place and the older card folds behind it, so the screen doesn't fill up. The card shows the newest message, a
   small *+3* in its corner for the ones before it and the edges of the cards behind it. Different apps stack
   separately.
+* **After the screen was off** (this fork): Windows shows what you missed one notification after another, each
+  for several seconds. Here they are kept back while the screen is off and all show together when it comes back on,
+  stacked by app, with one sound.
 * **Chat formatting**: \*\*bold\*\*, \*italic\*, \_\_underline\_\_, \~\~strike\~\~ and \`code\` left in the text by
   chat apps are shown formatted (can be turned off).
 * **Sound** plays when the card shows, not when Windows gets to the notification's banner later, so a few
@@ -518,6 +529,7 @@ struct ToastInfo {
     bool silent = false;    // <audio silent="true"/>
     std::wstring sound;     // sound alias from <audio src="ms-winsoundevent:...">, empty for the default
     bool appSound = false;  // <audio src> is the app's own file: Windows plays it (it isn't under %WINDIR%\Media)
+    bool late = false;      // it came while the screen was off and shows with the others when it is back on (fork)
 };
 
 // The <audio> element of a toast: silent, a Windows sound event or the app's own file.
@@ -1088,7 +1100,7 @@ bool PlayCardSound(const ToastInfo& info, const std::wstring& file, float volume
         (!info.aumid.empty() && !UserDword(settings + L"\\" + info.aumid, L"SoundFile", 1))) {
         return false;
     }
-    if (info.arrival) {
+    if (info.arrival && !info.late) {  // late ones are old by design: the batch still gets its one sound
         FILETIME ft;
         GetSystemTimeAsFileTime(&ft);
         long long now = ((long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
@@ -1302,6 +1314,13 @@ std::atomic<HWND> g_window{nullptr};  // created by the card thread, posted to b
 // Cards don't run out under the mouse (the banner's own timer doesn't see the mouse on a card): until this tick
 // (GetTickCount64), set by the card thread, the worker keeps every card. Max while hovering, a short grace after.
 std::atomic<ULONGLONG> g_holdUntil{0};
+// Fork: while the screen is off, toasts are kept back instead of getting cards nobody sees. When it comes back on they
+// all show together (stacked by app, one sound) a moment later, once the monitor has lit up, and stay a little longer
+// than usual. Windows then still plays its own queue on the hidden banner, one toast after another: those are matched
+// to the cards already shown, for up to kLateMatchMs.
+std::atomic<bool> g_screenOff{false};  // set by the card thread (WM_POWERBROADCAST)
+constexpr ULONGLONG kWakeDelayMs = 1500, kWakeExtraMs = 5000, kLateMatchMs = 30 * 60 * 1000;
+constexpr GUID kDisplayState = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
 constexpr ULONGLONG kHoverGraceMs = 2000;
 std::atomic<DWORD> g_shellPid{0};  // ShellExperienceHost, whose window events wake the worker
 HWINEVENTHOOK g_eventHook = nullptr;  // owned by the card thread
@@ -1640,8 +1659,13 @@ DWORD WINAPI WorkerThread(LPVOID) {
         struct Pending {
             ToastInfo info;
             ULONGLONG until;
+            bool held = false;  // it came with the screen off: no card until the screen is back on
         };
         std::vector<Pending> pending;
+        bool wasOff = false;
+        ULONGLONG releaseAt = 0;  // when the held toasts show, shortly after the screen came on
+        // Cards are up (or about to be): with the screen off nothing shows, so the worker idles.
+        auto active = [&] { return !pending.empty() && !g_screenOff; };
         std::vector<std::pair<ToastInfo, ULONGLONG>> expired;  // card gone, banner not seen yet (and when)
         long long lastArrival = -1;
         std::vector<long long> seenAtLast;  // [Id]s already read at lastArrival (see NewStoredToasts)
@@ -1796,7 +1820,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
         DWORD waitCount = dbChange != INVALID_HANDLE_VALUE ? 3 : 2;
         DWORD woke;
         while ((woke = WaitForMultipleObjects(waitCount, waits, FALSE,
-                                              busy || !pending.empty() ? kBannerMs : kIdleMs)) != WAIT_OBJECT_0) {
+                                              busy || active() ? kBannerMs : kIdleMs)) != WAIT_OBJECT_0) {
             if (woke == WAIT_OBJECT_0 + 2) {
                 FindNextChangeNotification(dbChange);
             }
@@ -1836,11 +1860,9 @@ DWORD WINAPI WorkerThread(LPVOID) {
                     } else {
                         InvokeElement(onBanner->element);
                     }
-                    continue;
-                }
-                // Not on the banner (still queued, or the banner already let it go): through the notification
-                // center. × only closes the card, the toast stays there (as for banner toasts).
-                if (command.action != Action::Dismiss) {
+                } else if (command.action != Action::Dismiss) {
+                    // Not on the banner (still queued, or the banner already let it go): through the notification
+                    // center. × only closes the card, the toast stays there (as for banner toasts).
                     centerCommand(command.info, command);
                 }
                 auto waiting = std::find_if(pending.begin(), pending.end(),
@@ -1857,19 +1879,29 @@ DWORD WINAPI WorkerThread(LPVOID) {
             // worker (a banner showing, the folder changing) or every kIdleMs.
             ULONGLONG now = GetTickCount64();
             std::vector<ToastInfo> stored;
-            if (woke != WAIT_TIMEOUT || busy || !pending.empty() || now - lastDbRead >= kIdleMs) {
+            if (woke != WAIT_TIMEOUT || busy || active() || now - lastDbRead >= kIdleMs) {
                 stored = NewStoredToasts(lastArrival, seenAtLast);
                 lastDbRead = now;
             }
             for (auto& info : stored) {
                 bool shown = std::any_of(known.begin(), known.end(),
                                          [&](const Known& k) { return SameToast(info, k.info.title, k.info.text); });
+                bool off = g_screenOff;
                 Log(L"Stored toast %s: %s (%zu chars)%s", info.app.c_str(), info.title.c_str(), info.text.size(),
-                    shown ? L" (already on the banner)" : L"");
+                    shown ? L" (already on the banner)" : off ? L" (screen off: kept back)" : L"");
                 if (!shown) {
-                    pending.push_back({info, now + cardMs()});
+                    pending.push_back({info, off ? 0 : now + cardMs(), off});
                 }
             }
+            bool off = g_screenOff;
+            if (off) {
+                wasOff = true;
+            } else if (wasOff) {
+                wasOff = false;
+                releaseAt = now + kWakeDelayMs;
+            }
+            bool showHeld = !off && now >= releaseAt;
+            int released = 0;
             std::vector<std::pair<long long, long long>> storedIds;
             for (auto& p : pending) {
                 if (p.info.dbId) {
@@ -1884,6 +1916,16 @@ DWORD WINAPI WorkerThread(LPVOID) {
                     it = pending.erase(it);
                     continue;
                 }
+                if (it->held) {
+                    if (showHeld) {
+                        it->held = false;
+                        it->info.late = true;
+                        it->until = now + cardMs() + kWakeExtraMs;
+                        released++;
+                    }
+                    ++it;
+                    continue;
+                }
                 // Priority toasts (reminders, calls) wait for the banner, which keeps them until handled.
                 if (now < it->until || now < g_holdUntil || (it->info.priority && now < it->until + 10 * 60 * 1000)) {
                     ++it;
@@ -1892,7 +1934,13 @@ DWORD WINAPI WorkerThread(LPVOID) {
                 expired.push_back({it->info, now});
                 it = pending.erase(it);
             }
-            std::erase_if(expired, [&](const auto& e) { return now - e.second > 2 * 60 * 1000; });
+            if (released) {
+                Log(L"Screen back on: %d kept toasts shown together", released);
+            }
+            // Windows plays a long queue for minutes after the screen came on.
+            std::erase_if(expired, [&](const auto& e) {
+                return now - e.second > (e.first.late ? kLateMatchMs : 2 * 60 * 1000);
+            });
 
             std::vector<Known> current;
             HWND banner = FindVisibleBanner();
@@ -1948,7 +1996,13 @@ DWORD WINAPI WorkerThread(LPVOID) {
                             auto gone = std::find_if(expired.begin(), expired.end(), [&](const auto& e) {
                                 return SameToast(e.first, title, text);
                             });
-                            if (waiting != pending.end()) {
+                            if (waiting != pending.end() && waiting->held) {
+                                // The banner shows it with the screen off: no card now, it waits with the others.
+                                info.id = waiting->info.id;
+                                info.arrival = waiting->info.arrival;
+                                info.dbId = waiting->info.dbId;
+                                hidden = true;
+                            } else if (waiting != pending.end()) {
                                 info.id = waiting->info.id;
                                 info.arrival = waiting->info.arrival;
                                 info.dbId = waiting->info.dbId;
@@ -2036,7 +2090,9 @@ DWORD WINAPI WorkerThread(LPVOID) {
                 }
             }
             for (auto& p : pending) {
-                infos.push_back(p.info);
+                if (!p.held) {
+                    infos.push_back(p.info);
+                }
             }
             bool changed = infos.size() != lastSent.size() ||
                            !std::equal(infos.begin(), infos.end(), lastSent.begin(),
@@ -3644,6 +3700,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP_CENTER:
             SetWindowTextW(hwnd, wParam ? kCenterTitle : kCardTitle);
             return 0;
+        case WM_POWERBROADCAST:
+            if (wParam == PBT_POWERSETTINGCHANGE) {
+                auto setting = (const POWERBROADCAST_SETTING*)lParam;
+                if (IsEqualGUID(setting->PowerSetting, kDisplayState) && setting->DataLength >= sizeof(DWORD)) {
+                    bool off = *(const DWORD*)setting->Data == 0;  // 1 on, 2 dimmed
+                    if (g_screenOff.exchange(off) != off) {
+                        Log(L"Screen %s", off ? L"off" : L"on");
+                    }
+                    SetEvent(g_wakeEvent);
+                }
+            }
+            return TRUE;
         case WM_APP_REHOOK:
             if (g_eventHook) {
                 UnhookWinEvent(g_eventHook);
@@ -3916,6 +3984,10 @@ DWORD WINAPI UiThread(LPVOID) {
         Log(L"Card window %p (error %lu)", g_window.load(), g_window ? 0 : GetLastError());
         // Out-of-context window events arrive through this thread's message loop.
         g_eventHook = HookBannerEvents();
+        // Tells when the screen goes off and on (and its state now, right away).
+        HPOWERNOTIFY power = g_window ? RegisterPowerSettingNotification(g_window, &kDisplayState,
+                                                                         DEVICE_NOTIFY_WINDOW_HANDLE)
+                                      : nullptr;
         // Waiting on the stop event directly: a WM_QUIT posted before this thread had a message queue would be lost.
         // While animating it doesn't wait: after the messages, DwmFlush waits for the next screen refresh and a frame
         // is drawn, so animations run at the monitor's rate (60, 144 Hz...) instead of a ~64 Hz timer.
@@ -3939,6 +4011,9 @@ DWORD WINAPI UiThread(LPVOID) {
         if (g_eventHook) {
             UnhookWinEvent(g_eventHook);
             g_eventHook = nullptr;
+        }
+        if (power) {
+            UnregisterPowerSettingNotification(power);
         }
         HWND window = g_window.exchange(nullptr);
         DestroyWindow(window);
