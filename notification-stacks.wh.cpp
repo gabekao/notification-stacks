@@ -30,7 +30,7 @@ up to a few lines of text.
 A fork of [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which does the
 cards; "this fork" below marks what was added. Don't turn on both mods at once.
 
-![Cards](https://raw.githubusercontent.com/Wheatlay/compact-notifications/master/docs/screenshot.png)
+![Two stacks of cards](https://raw.githubusercontent.com/gabekao/notification-stacks/main/screenshots/corner-two-apps.png)
 
 ## What works
 
