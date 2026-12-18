@@ -1452,16 +1452,26 @@ std::vector<long long> StoredToastsGone(const std::vector<std::pair<long long, l
 }
 
 // Texts as compared between the database, the banner and the notification center: without the direction marks some
-// apps (Discord) put around names, and only the start of the message (the banner may cut or rewrap it).
+// apps (Discord) put around names, and only the start of the message (the banner may cut or rewrap it). Any run of
+// white space is one space: the database keeps line breaks as \r\n, the banner shows them as \n.
 std::wstring Plain(const std::wstring& s) {
     std::wstring r;
+    bool space = false;
     for (wchar_t c : s) {
-        if (c < 0x2066 || c > 0x2069) {
-            r += iswspace(c) ? L' ' : c;
+        if (c >= 0x2066 && c <= 0x2069) {
+            continue;
         }
+        if (iswspace(c)) {
+            space = !r.empty();
+            continue;
+        }
+        if (space) {
+            r += L' ';
+            space = false;
+        }
+        r += c;
     }
-    size_t a = r.find_first_not_of(L' '), b = r.find_last_not_of(L' ');
-    return a == std::wstring::npos ? std::wstring() : r.substr(a, b - a + 1);
+    return r;
 }
 
 bool SameToast(const ToastInfo& info, const std::wstring& title, const std::wstring& text) {
