@@ -1,7 +1,7 @@
 // ==WindhawkMod==
 // @id              notification-stacks
 // @name            Notification Stacks
-// @description     Phone-style glass notification cards that stack by app and show together after the screen was off. A fork of Compact Notifications by Wheatlay.
+// @description     Phone-style glass notification cards that stack by app and show together after the screen was off
 // @version         1.0
 // @author          gabekao
 // @github          https://github.com/gabekao
@@ -11,9 +11,10 @@
 // @compilerOptions -lole32 -loleaut32 -ld2d1 -ldwrite -lshcore -lgdi32 -lwindowscodecs -ladvapi32 -lshell32 -ldwmapi -lwinmm -ld3d11 -ldxgi -lruntimeobject
 // ==/WindhawkMod==
 
-// A fork of "Compact Notifications" 1.2 by Wheatlay (https://github.com/Wheatlay/compact-notifications, GPL-3.0).
-// Parts marked "fork" are the changes: stacks, the batch after the screen was off, notification cooldown, Start menu
-// icons, top and bottom middle positions, one card for Phone Link duplicates, the notification history, glass cards.
+// Based on "Compact Notifications" 1.2 by Wheatlay (https://github.com/Wheatlay/compact-notifications, GPL-3.0), modified
+// since December 2026. Parts marked "fork" are the changes: stacks, the batch after the screen was off, notification
+// cooldown, Start menu icons, top and bottom middle positions, one card for Phone Link duplicates, the notification
+// history, glass cards.
 // The banner detection idea comes from the "Toast auto-dismiss" mod by nikitor32 (GPL-3.0),
 // the way the banner window is told apart from other shell windows from "Notifications placement" by m417z (GPL-3.0),
 // so this file is GPL-3.0 as well.
@@ -29,8 +30,7 @@ Phone-style notifications for Windows 11.
 Step away from your PC for a while and Windows plays back everything you missed, one banner at a time. This mod shows it
 all at once, on glass cards grouped by app.
 
-Forked from [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which the cards,
-replies and muting come from. Turn that mod off first if you have it.
+If you have Compact Notifications, turn it off first. The two can't run at the same time.
 
 ## What it does
 
@@ -97,6 +97,11 @@ Turning the mod off brings the original banners back.
   the settings.
 * A phone copy that comes more than 10 seconds apart, or with different text, still gets its own card. With the sound set
   to *As Windows plays it*, both sounds play.
+
+## Credits
+
+Based on [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, where the original cards,
+replies and muting come from. GPL-3.0.
 */
 // ==/WindhawkModReadme==
 

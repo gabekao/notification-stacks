@@ -40,5 +40,5 @@ Turn off Compact Notifications first if you have it.
 
 ## Credits
 
-Forked from [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which the cards,
+Based on [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, where the original cards,
 replies and muting come from. GPL-3.0.
