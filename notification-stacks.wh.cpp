@@ -1,7 +1,7 @@
 // ==WindhawkMod==
 // @id              notification-stacks
 // @name            Notification Stacks
-// @description     Phone-style notification cards that stack by app, show together after the screen was off and ping less. A fork of Compact Notifications by Wheatlay.
+// @description     Phone-style glass notification cards that stack by app and show together after the screen was off. A fork of Compact Notifications by Wheatlay.
 // @version         1.0
 // @author          gabekao
 // @github          https://github.com/gabekao
@@ -22,108 +22,81 @@
 /*
 # Notification Stacks
 
-Replaces Windows toast banners with compact chat-style cards that behave like a phone's: notifications from one
-app stack into a single card, everything that came while the screen was off shows together when it is back on, and
-an app that keeps sending gets quieter. Rounded cards of glass (or solid black or white) with a round avatar, the
-sender in bold and up to a few lines of text.
+Phone-style notifications for Windows 11.
 
-A fork of [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which does the
-cards; "this fork" below marks what was added. Don't turn on both mods at once.
+![Notification cards stacked by app](https://raw.githubusercontent.com/gabekao/notification-stacks/main/screenshots/corner-two-apps.png)
 
-![Two stacks of cards](https://raw.githubusercontent.com/gabekao/notification-stacks/main/screenshots/corner-two-apps.png)
+Step away from your PC for a while and Windows plays back everything you missed, one banner at a time. This mod shows it
+all at once, on glass cards grouped by app.
 
-## What works
+Forked from [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which the cards,
+replies and muting come from. Turn that mod off first if you have it.
 
-* **Glass** (this fork): the cards are made of glass that blurs what is behind them and bends it at the edges, live.
-  Bright pages behind a card are darkened as much as the text needs. Where that isn't possible they get Windows' own
-  blur, and without transparency effects, with high contrast, on battery saver or on Windows 10 they are solid.
-* **Click** a card to do what clicking the original notification does (open the app or the conversation).
-* **×** (on hover) closes the card; the notification stays in the notification center.
-* **Moon** (on hover, top left) mutes the app for 15 min, 1 h, 8 h, 24 h or for good (∞): its cards go and its
-  next notifications only go to the notification center. Timed mutes are kept in memory, so restarting Explorer or
-  the mod ends them; ∞ is saved and lasts until you flip *Unmute apps muted for good* in the settings.
-* **Buttons** from the notification (for example *Reply*, *Snooze*, *Dismiss*) are shown under the text.
-* **Codes**: a notification with a one-time code (e.g. an SMS from Phone Link) gets a *Copy 123456* button,
-  unless the app has its own copy button. It says "Copy" in the language of Windows (or in English, see the settings).
-* **Reply box**: click it and type, then press the app's send button (or Enter). The text goes into the
-  original reply box together with the button press, so the app receives it as usual.
-* **Avatars**: the notification's image (local files and images from Store apps), or a thumbnail of its
-  large picture (e.g. a screenshot); otherwise the app's registered icon (e.g. Firefox) or, in this fork, the icon
-  the Start menu shows for it (e.g. Claude, PowerShell), drawn whole; the first letter of the app as the last
-  resort. Web images aren't downloaded.
-* **Priority notifications** (reminders, alarms, incoming calls) get a colored outline and stay until handled;
-  the card limit never pushes them out.
-* **Stacks** (this fork): when messages keep coming from one app (a busy group chat), each new one takes the card's
-  place and the older card folds behind it, so the screen doesn't fill up. The card shows the newest message, a
-  small *+3* in its corner for the ones before it and the edges of the cards behind it. Different apps stack
-  separately.
-* **After the screen was off** (this fork): Windows shows what you missed one notification after another, each
-  for several seconds. Here they are kept back while the screen is off and all show together when it comes back on,
-  stacked by app, with one sound. Can be turned off.
-* **Phone Link duplicates** (this fork): when a message comes both from an app on this PC (Discord, Claude in
-  the browser) and from your phone through Phone Link, it gets one card and one sound. If the PC's copy comes
-  first, the phone's gets no card; if the phone's comes first, the PC's takes over its card in place, so clicking
-  and replying go to the app on this PC. Both stay in the notification center. Messages count as the same when they
-  arrive within 10 seconds with the same text and sender; for longer texts the same app is enough.
-* **History** (this fork, off by default): writes every notification the mod sees to a small SQLite database, with
-  what became of it: shown (alone or in a stack), held while the screen was off, muted, withdrawn by the app before it showed, a duplicate
-  that got no card, or a card replaced by the PC's copy. The `recent` view lists the newest first, with readable times.
-  `notification-history.db` is in a folder of its own in the mod's storage folder, which only your Windows account and
-  administrators can open. It is not encrypted and holds the full text, including one-time codes. The mod sends it
-  nowhere.
-* **Chat formatting**: \*\*bold\*\*, \*italic\*, \_\_underline\_\_, \~\~strike\~\~ and \`code\` left in the text by
-  chat apps are shown formatted (can be turned off).
-* **Sound** plays when the card shows, not when Windows gets to the notification's banner later, so a few
-  messages in a row don't keep chiming after their cards are gone. It is the sound Windows would play (or your
-  own .wav), and it follows the Windows settings: no sound for silent notifications or apps with sound turned off.
+## What it does
 
-## Settings
+* **Stacks**: notifications from the same app fold into one card, with the newest message and a small *+3* for the ones
+  before it.
+* **After the screen was off**: everything you missed shows up together, with one sound.
+* **Glass**: cards blur what is behind them and bend it at the edges, live.
+* **Quieter repeats**: chatty apps get quieter, then go silent until they calm down.
+* **Phone Link**: skips the phone's copy of a message you already got on your PC.
+* **Buttons and replies**: snooze a reminder, or type a reply right on the card.
+* **Codes**: a message with a one-time code gets a button that copies it.
+* **Mute**: hover over a card and click the moon to mute the app for 15 minutes, 1, 8 or 24 hours, or for good.
+* **Chat formatting**: \*\*bold\*\*, \*italic\*, \_\_underline\_\_, \~\~strike\~\~ and \`code\` show formatted.
+* **History**: optional, off by default.
 
-* **Appearance**: theme, size, lines of text, card width, corner radius, background opacity, your own card
-  and text colors, distance from the screen edge.
-* **Glass** (this fork): lens, Windows' blur or solid cards; tint, blur and how much the edges bend.
-* **Avatars**: on or off, circle, rounded square or square, the app's name before the sender.
-* **Animation**: on or off, playful or plain, speed, how many cards show at once.
-* **Position**: monitor and corner, or the top or bottom middle of the screen (this fork).
-* **Stacking** (this fork): notifications from the same app (or any app) that come in a row stack into one card.
-* **Sound**: when the card shows, as Windows plays it, or none; your own sound file; quieter repeats from the same
-  app (notification cooldown, this fork).
-* **Phone Link duplicates**, and how many days of **history** to keep, if any (this fork).
-* **Per-app rules**: for a single app (by the name shown on its notifications), hide the buttons, the reply
-  box or the avatar, or don't show cards for it at all; its notifications still go to the notification center.
+Click a card to open the notification, or hover over it and click × to close it. Closed and stacked notifications stay in
+the notification center. Reminders, alarms and calls get a colored outline and stay until you handle them.
+
+## Glass
+
+There are three looks, under *Cards are made of* in the settings:
+
+* **Lens** (default): blurred glass with bent edges. Lens cards don't show in screenshots, recordings, screen sharing or
+  streams.
+* **Windows' blur**: a plainer blur that does show in all of those. The lens also falls back to it when it can't see the
+  screen.
+* **Solid**: plain black or white.
+
+Cards are always solid on Windows 10, on battery saver, with high contrast, or with transparency effects turned off.
+
+The lens looks at the screen only while cards show, and nothing it sees is saved or sent anywhere.
+
+## History
+
+Set *Keep for (days)* to keep a list of your notifications and what became of them. It is a SQLite database, and its
+`recent` view lists the newest first:
+
+`C:\ProgramData\Windhawk\Engine\ModsWritable\mod-storage\notification-stacks\history-<your account's SID>\notification-history.db`
+
+Only your Windows account and administrators can open it. It isn't encrypted and includes one-time codes. Turning the
+history off keeps the file, so delete it yourself if you don't want it.
 
 ## How long a card stays
 
-A card stays as long as the original notification would, counted from when it arrives. Windows sets this time in
-*Settings > Accessibility > Visual effects > Dismiss notifications after this amount of time*. Reminders, alarms
-and calls stay until handled.
+As long as the original notification would. Windows sets this in *Settings > Accessibility > Visual effects > Dismiss
+notifications after this amount of time*.
 
 ## How it works
 
-Windows shows one banner at a time and makes the next ones wait (about 7 seconds each). The mod makes cards
-from the notification database as soon as a notification arrives, so messages sent in a row show together.
-Windows still creates its own banner, but the mod moves it off the screen. Clicks and typing on a card go to
-the hidden banner; for a notification still waiting for its banner, the mod opens the notification center off
-the screen and acts there, so every app action works as before. Turning the mod off brings the original
-banners back.
+Windows shows one banner at a time and makes the next ones wait. The mod makes cards from the notification database as
+soon as a notification arrives, and moves Windows' own banner off the screen. Clicks and replies on a card go to that
+hidden banner, or to the notification center while the banner is still waiting, so every app action works as before.
+Turning the mod off brings the original banners back.
 
 ## Limitations
 
-* The lens has to see the screen without the cards, so Windows keeps lens cards out of everything that captures the
-  screen: screenshots, recordings, screen sharing and streaming (e.g. Sunshine) don't show them. Choose *Windows' blur*
-  or *Solid* if they should. The mod only looks at the screen while cards show, and keeps and sends nothing.
-* Text styles, progress bars and large (hero) images are not shown.
-* Pressing a button on a card whose notification is still waiting opens the notification center off the screen
-  for a moment: it takes the keyboard focus from the app you're in (a full-screen game may minimize), and the
-  action takes up to a second or two.
-* While a full-screen app or *Do not disturb* is on, Windows doesn't show notifications at all, so there are
-  no cards either.
-* The reply box on a card is simple: typing, Backspace, Ctrl+Backspace, Ctrl+V, Enter to send and Esc; no
-  caret movement or selection.
-* Phone Link duplicates: with the sound *As Windows plays it*, Windows still plays both sounds. A phone copy that
-  came first counts towards Phone Link's quieter repeats, not the PC app's. A card being typed into, folded into a
-  stack or already gone isn't taken over: the PC's copy then gets no card of its own. When Windows shows one of the
-  copies before it stores it, both can get a card and a sound.
+* When Windows holds back banners, for example during a full-screen app, there are no cards either. Apps you allow
+  through *Do not disturb* still get theirs.
+* Progress bars and large images aren't shown.
+* Pressing a button on a card whose banner is still waiting takes the keyboard focus for a second or two. A full-screen
+  game may minimize.
+* The reply box is simple: typing, Backspace, Ctrl+Backspace, Ctrl+V, Enter to send and Esc.
+* Timed mutes end when Explorer or the mod restarts. Apps muted for good come back with *Unmute apps muted for good* in
+  the settings.
+* A phone copy that comes more than 10 seconds apart, or with different text, still gets its own card. With the sound set
+  to *As Windows plays it*, both sounds play.
 */
 // ==/WindhawkModReadme==
 
@@ -145,7 +118,7 @@ banners back.
   - width: 360
     $name: Card width
     $description: In pixels at 100% size. From 280 to 600.
-  - cornerRadius: 12
+  - cornerRadius: 20
     $name: Corner radius
     $description: Roundness of the cards, in pixels. 0 makes square corners. From 0 to 24.
   - opacity: 100
@@ -337,11 +310,13 @@ banners back.
 
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <wchar.h>
 
 #include <algorithm>
 #include <atomic>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -2981,7 +2956,7 @@ struct Settings {
     float zoom = 1.3f;
     float maxLines = 4;  // longer messages make the card taller up to this; the rest is cut with an ellipsis
     float width = 360;   // window width; cards are width - 2 * kPad wide
-    float radius = 12;
+    float radius = 20;
     float opacity = 1;   // solid cards only
     Material material = Material::Lens;
     float tint = 0.5f, blur = 14, bend = 34;  // glass

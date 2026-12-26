@@ -1,32 +1,44 @@
 # Notification Stacks
 
-A [Windhawk](https://windhawk.net/) mod that replaces Windows 11 notification banners with compact cards that behave
-like a phone's.
+Phone-style notifications for Windows 11, as a [Windhawk](https://windhawk.net/) mod.
 
-![Two stacks of cards](screenshots/corner-two-apps.png)
+![Notification cards at the top of a Windows desktop](screenshots/desktop.png)
 
-It is a fork of [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which does the
-cards themselves. This fork adds:
+Step away from your PC for a while and Windows plays back everything you missed, one banner at a time. This mod shows it
+all at once, on glass cards grouped by app.
 
-* **Stacks**: notifications that keep coming from one app fold into a single card with a small *+N* count.
-* **One batch after the screen was off**: instead of Windows showing what you missed one notification at a time,
-  everything that arrived while the screen was off shows together, stacked by app, with one sound.
-* **Notification cooldown**: an app that keeps sending gets quieter, then silent, until it has been quiet for a minute.
-* **Start menu icons** for apps whose notifications carry no image.
-* **Top and bottom middle** positions.
+![Messages stacking up by app](screenshots/stacking.gif)
+
+## Features
+
+* Notifications from the same app stack into one card
+* Glass cards that blur and bend what's behind them, or a plainer blur or solid color if you prefer
+* Everything you missed while the screen was off shows up together, with one sound
+* Chatty apps get quieter, then go silent until they calm down
+* Skips Phone Link copies of messages you already got on your PC
+* Reply, snooze or copy a login code right from the card
+* Mute an app for a few hours, or for good
+* Put the cards in any corner, or at the top or bottom middle
+* Change the size, colors, sounds and animations, or set rules per app
+* Optional notification history (off by default, saved unencrypted on your PC)
+
+![Cards with a reply box, a copy code button and a reminder](screenshots/buttons-replies-codes.png)
+
+By default the cards don't show up in screenshots, screen sharing or streams. If you need them to, pick *Windows' blur* or
+*Solid* in the settings. On Windows 10 the cards are always solid.
 
 ## Install
 
-Until the mod is in the Windhawk catalog: in Windhawk choose *Create a new mod*, replace the editor's contents with
-[`notification-stacks.wh.cpp`](notification-stacks.wh.cpp) and press *Compile Mod*. Turn off Compact Notifications
-first if you have it; the two can't run together.
+1. Install [Windhawk](https://windhawk.net/).
+2. Search for *Notification Stacks* and install it.
 
-## In this repository
+If it doesn't show up, get [Windhawk 2.0 beta](https://github.com/ramensoftware/windhawk/releases/tag/2.0.0-beta.1) and
+turn on *Show external mods* in the settings. You can also paste [`notification-stacks.wh.cpp`](notification-stacks.wh.cpp)
+into a new mod and compile it yourself.
 
-* `notification-stacks.wh.cpp`: the mod. Its header comment has the full description and settings.
-* `compact-notifications-original.wh.cpp`: Compact Notifications 1.2 as published, to diff against.
-* `Send-NotificationBurst.ps1`: sends test notifications in bursts (several apps, in-place replacement).
+Turn off Compact Notifications first if you have it.
 
-## License
+## Credits
 
-GPL-3.0, as the original.
+Forked from [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which the cards,
+replies and muting come from. GPL-3.0.
