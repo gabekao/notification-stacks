@@ -20,15 +20,21 @@
 .EXAMPLE
   # The same burst from another app (File Explorer), e.g. alongside a PowerShell one, to see two stacks.
   .\Send-NotificationBurst.ps1 -Count 4 -AppId Microsoft.Windows.Explorer
+.EXAMPLE
+  # To judge how cards look: four separate cards (different apps, buttons, a reply box, a code, a reminder). Put the mouse
+  # on one to keep them all; without it only the reminder stays longer than a few seconds.
+  .\Send-NotificationBurst.ps1 -Look
 #>
 param(
+    [switch]$Look,              # a few different cards instead of a burst
     [int]$Count = 15,           # how many toasts to send
     [int]$DelaySeconds = 0,     # wait before the first one
     [int]$SpreadSeconds = 0,    # spread the toasts evenly over this many seconds (0 = 250 ms apart)
     [switch]$TurnDisplayOff,    # turn the displays off first (defaults: 10 toasts over 180 s)
     [switch]$ReplaceInPlace,    # same tag for every toast, so each replaces the one before (as Discord does)
     [string]$AlsoAsAppId = '',  # also send each toast at once as this app, so the two often get the same arrival time
-    [string]$AppId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'  # sender app (AUMID)
+    [string]$AppId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe',  # sender app (AUMID)
+    [int]$LookSeconds = 25      # when -Look takes its notifications back
 )
 
 # WinRT toast types are only available in Windows PowerShell 5.1; re-run there from PowerShell 7.
@@ -78,6 +84,42 @@ function Write-Log([string]$msg) {
 # By default Windows PowerShell's own app ID, so the toasts show up as "Windows PowerShell".
 $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AppId)
 $alsoNotifier = if ($AlsoAsAppId) { [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AlsoAsAppId) }
+
+if ($Look) {
+    $reply = "<actions><input id='r' type='text' placeHolderContent='Type a reply'/><action content='Reply' arguments='r' hint-inputId='r'/><action content='Like' arguments='l'/></actions>"
+    $dismiss = "<actions><action content='Dismiss' arguments='d'/></actions>"
+    $cards = @(
+        @{ App = 'com.squirrel.Discord.Discord'; Title = 'Maya'; Text = 'The build is green again. Can you check the wake test before I merge?'; Actions = $reply }
+        @{ App = 'Microsoft.WindowsStore_8wekyb3d8bbwe!App'; Title = 'Parcel Desk'; Text = 'Your sign-in code is 482913'; Actions = '' }
+        @{ App = 'MSEdge'; Title = 'Jonas'; Text = 'Running ten minutes late, save me a seat'; Actions = '' }
+        @{ App = 'Microsoft.Windows.Explorer'; Title = 'Stand-up'; Text = 'In 5 minutes'; Actions = $dismiss; Reminder = $true }
+    )
+    $sent = @()
+    try {
+        foreach ($card in $cards) {
+            $kind = if ($card.Reminder) { "scenario='reminder'" } else { '' }
+            $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+            $xml.LoadXml("<toast $kind><visual><binding template='ToastGeneric'><text>$($card.Title)</text><text>$($card.Text)</text></binding></visual>$($card.Actions)<audio silent='true'/></toast>")
+            $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+            $toast.Tag = "look$($sent.Count)"
+            $toast.Group = 'look'
+            try {
+                [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($card.App).Show($toast)
+                $sent += , @($toast.Tag, $card.App)
+            } catch {
+                Write-Host "$($card.App) can't show notifications here: $($_.Exception.Message)"
+            }
+            Start-Sleep -Milliseconds 300
+        }
+        Write-Host "$($sent.Count) notifications sent. Put the mouse on a card to keep them all; they are taken back in $LookSeconds s."
+        Start-Sleep -Seconds $LookSeconds
+    } finally {
+        foreach ($s in $sent) {
+            [Windows.UI.Notifications.ToastNotificationManager]::History.Remove($s[0], 'look', $s[1])
+        }
+    }
+    return
+}
 
 $senders = 'Alice', 'Bob', 'Team chat'
 $lines = 'Are you around later?', 'Pushed the fix, can you look?', 'Lunch at 12:30?',

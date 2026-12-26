@@ -8,12 +8,12 @@
 // @license         GPL-3.0
 // @include         ShellExperienceHost.exe
 // @include         explorer.exe
-// @compilerOptions -lole32 -loleaut32 -ld2d1 -ldwrite -lshcore -lgdi32 -lwindowscodecs -ladvapi32 -lshell32 -ldwmapi -lwinmm
+// @compilerOptions -lole32 -loleaut32 -ld2d1 -ldwrite -lshcore -lgdi32 -lwindowscodecs -ladvapi32 -lshell32 -ldwmapi -lwinmm -ld3d11 -ldxgi -lruntimeobject
 // ==/WindhawkMod==
 
 // A fork of "Compact Notifications" 1.2 by Wheatlay (https://github.com/Wheatlay/compact-notifications, GPL-3.0).
 // Parts marked "fork" are the changes: stacks, the batch after the screen was off, notification cooldown, Start menu
-// icons, top and bottom middle positions, one card for Phone Link duplicates, the notification history.
+// icons, top and bottom middle positions, one card for Phone Link duplicates, the notification history, glass cards.
 // The banner detection idea comes from the "Toast auto-dismiss" mod by nikitor32 (GPL-3.0),
 // the way the banner window is told apart from other shell windows from "Notifications placement" by m417z (GPL-3.0),
 // so this file is GPL-3.0 as well.
@@ -24,8 +24,8 @@
 
 Replaces Windows toast banners with compact chat-style cards that behave like a phone's: notifications from one
 app stack into a single card, everything that came while the screen was off shows together when it is back on, and
-an app that keeps sending gets quieter. Black (or white) rounded cards with a round avatar, the sender in bold and
-up to a few lines of text.
+an app that keeps sending gets quieter. Rounded cards of glass (or solid black or white) with a round avatar, the
+sender in bold and up to a few lines of text.
 
 A fork of [Compact Notifications](https://github.com/Wheatlay/compact-notifications) by Wheatlay, which does the
 cards; "this fork" below marks what was added. Don't turn on both mods at once.
@@ -34,6 +34,9 @@ cards; "this fork" below marks what was added. Don't turn on both mods at once.
 
 ## What works
 
+* **Glass** (this fork): the cards are made of glass that blurs what is behind them and bends it at the edges, live.
+  Bright pages behind a card are darkened as much as the text needs. Where that isn't possible they get Windows' own
+  blur, and without transparency effects, with high contrast, on battery saver or on Windows 10 they are solid.
 * **Click** a card to do what clicking the original notification does (open the app or the conversation).
 * **×** (on hover) closes the card; the notification stays in the notification center.
 * **Moon** (on hover, top left) mutes the app for 15 min, 1 h, 8 h, 24 h or for good (∞): its cards go and its
@@ -78,6 +81,7 @@ cards; "this fork" below marks what was added. Don't turn on both mods at once.
 
 * **Appearance**: theme, size, lines of text, card width, corner radius, background opacity, your own card
   and text colors, distance from the screen edge.
+* **Glass** (this fork): lens, Windows' blur or solid cards; tint, blur and how much the edges bend.
 * **Avatars**: on or off, circle, rounded square or square, the app's name before the sender.
 * **Animation**: on or off, playful or plain, speed, how many cards show at once.
 * **Position**: monitor and corner, or the top or bottom middle of the screen (this fork).
@@ -105,6 +109,9 @@ banners back.
 
 ## Limitations
 
+* The lens has to see the screen without the cards, so Windows keeps lens cards out of everything that captures the
+  screen: screenshots, recordings, screen sharing and streaming (e.g. Sunshine) don't show them. Choose *Windows' blur*
+  or *Solid* if they should. The mod only looks at the screen while cards show, and keeps and sends nothing.
 * Text styles, progress bars and large (hero) images are not shown.
 * Pressing a button on a card whose notification is still waiting opens the notification center off the screen
   for a moment: it takes the keyboard focus from the app you're in (a full-screen game may minimize), and the
@@ -143,7 +150,7 @@ banners back.
     $description: Roundness of the cards, in pixels. 0 makes square corners. From 0 to 24.
   - opacity: 100
     $name: Background opacity (%)
-    $description: Below 100 the desktop shows through the cards. From 30 to 100.
+    $description: For solid cards. Below 100 the desktop shows through them. From 30 to 100.
   - cardColor: ""
     $name: Card color
     $description: Hex color like #202020. Empty uses the theme's color.
@@ -154,6 +161,24 @@ banners back.
     $name: Distance from the screen edge
     $description: Extra space between the cards and the screen edge, in pixels. From 0 to 200.
   $name: Appearance
+- glass:
+  - material: lens
+    $name: Cards are made of
+    $options:
+    - lens: Lens (blurs what is behind and bends it at the edges; not in screenshots or on a stream)
+    - blur: Windows' blur (also shows in screenshots and on a stream)
+    - solid: Solid (black or white)
+    $description: The lens turns to Windows' blur where the screen can't be captured. Without transparency effects, with high contrast or on battery saver the cards are solid.
+  - tint: 50
+    $name: Tint (%)
+    $description: How much of the card's color is in the glass. Windows' blur gets a heavier one, to keep the text readable. From 10 to 95.
+  - blur: 14
+    $name: Blur
+    $description: Lens only. From 0 to 50.
+  - bend: 34
+    $name: Edge bend
+    $description: Lens only. How far the edges bend what is behind them. From 0 to 80.
+  $name: Glass
 - avatars:
   - show: true
     $name: Show avatars
@@ -280,9 +305,14 @@ banners back.
 // ==/WindhawkModSettings==
 
 #include <windows.h>
+#include <unknwn.h>
 #include <aclapi.h>
-#include <d2d1.h>
+#include <d2d1_1.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <dispatcherqueue.h>
 #include <dwrite.h>
+#include <dxgi1_3.h>
 #include <sddl.h>
 #include <shellscalingapi.h>
 #include <uiautomation.h>
@@ -292,8 +322,18 @@ banners back.
 #include <shobjidl.h>
 #include <dwmapi.h>
 #include <mmsystem.h>
+#include <windows.ui.composition.interop.h>
 
 #include <windhawk_utils.h>
+
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Foundation.Numerics.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Effects.h>
+#include <winrt/Windows.Graphics.h>
+#include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Composition.Desktop.h>
+#include <winrt/Windows.UI.Composition.h>
 
 #include <climits>
 #include <cmath>
@@ -302,6 +342,7 @@ banners back.
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -1574,6 +1615,7 @@ std::atomic<bool> g_screenOff{false};  // set by the card thread: the screen is 
 bool g_displayOff = false;             // card thread: the screen is off (WM_POWERBROADCAST)
 constexpr ULONGLONG kWakeDelayMs = 1500, kWakeExtraMs = 5000, kLateMatchMs = 30 * 60 * 1000;
 constexpr GUID kDisplayState = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};
+constexpr GUID kPowerSaving = {0xe00958c0, 0xc213, 0x4ace, {0xac, 0x77, 0xfe, 0xcc, 0xed, 0x2e, 0xee, 0xa5}};  // battery saver
 constexpr ULONGLONG kHoverGraceMs = 2000;
 std::atomic<DWORD> g_shellPid{0};  // ShellExperienceHost, whose window events wake the worker
 HWINEVENTHOOK g_eventHook = nullptr;  // owned by the card thread
@@ -2022,6 +2064,7 @@ DWORD WINAPI HistoryThread(LPVOID) {
 constexpr UINT WM_APP_SNAPSHOT = WM_APP + 1;
 constexpr UINT WM_APP_SETTINGS = WM_APP + 2;
 constexpr UINT WM_APP_REHOOK = WM_APP + 3;  // ShellExperienceHost restarted: watch the new process
+constexpr UINT WM_APP_GLASS = WM_APP + 5;   // the lens lost its picture of the screen
 constexpr UINT WM_APP_CENTER = WM_APP + 4;  // wParam 1: the mod opens the notification center (keep it off the screen)
 // While a banner or a stored toast's card is up, the worker passes every kBannerMs (removed toasts, new stored ones,
 // cards running out). Showing, hiding and resizing the banner wake the worker at once through window events. With
@@ -2924,6 +2967,7 @@ constexpr ULONGLONG kVanishedMs = 1500;
 // Mod settings (WindhawkModSettings). Sizes are in CSS pixels; "size" scales all of them.
 enum class ThemeChoice { Auto, Dark, Light };
 enum class AvatarShape { Circle, Rounded, Square };
+enum class Material { Solid, Blur, Lens };  // see Glass
 constexpr UINT32 kNoColor = 0xFFFFFFFF;
 
 struct AppRule {
@@ -2938,7 +2982,9 @@ struct Settings {
     float maxLines = 4;  // longer messages make the card taller up to this; the rest is cut with an ellipsis
     float width = 360;   // window width; cards are width - 2 * kPad wide
     float radius = 12;
-    float opacity = 1;
+    float opacity = 1;   // solid cards only
+    Material material = Material::Lens;
+    float tint = 0.5f, blur = 14, bend = 34;  // glass
     UINT32 cardColor = kNoColor, textColor = kNoColor;
     float margin = 0;
     bool showAvatars = true;
@@ -3044,6 +3090,13 @@ void LoadSettings() {
     if (int opacity = Wh_GetIntSetting(L"appearance.opacity")) {
         s.opacity = std::clamp(opacity, 30, 100) / 100.0f;
     }
+    std::wstring material = StringSetting(L"glass.material");
+    s.material = material == L"solid" ? Material::Solid : material == L"blur" ? Material::Blur : Material::Lens;
+    if (int tint = Wh_GetIntSetting(L"glass.tint")) {
+        s.tint = std::clamp(tint, 10, 95) / 100.0f;
+    }
+    s.blur = (float)std::clamp(Wh_GetIntSetting(L"glass.blur"), 0, 50);
+    s.bend = (float)std::clamp(Wh_GetIntSetting(L"glass.bend"), 0, 80);
     s.cardColor = ColorSetting(L"appearance.cardColor");
     s.textColor = ColorSetting(L"appearance.textColor");
     s.margin = (float)std::clamp(Wh_GetIntSetting(L"appearance.margin"), 0, 200);
@@ -3125,6 +3178,10 @@ Theme CustomTheme(Theme theme) {
         theme.fieldHover = Mix(theme.card, theme.ink, 0.17f);
     }
     return theme;
+}
+
+float Luminance(UINT32 rgb) {
+    return (0.2126f * ((rgb >> 16) & 0xff) + 0.7152f * ((rgb >> 8) & 0xff) + 0.0722f * (rgb & 0xff)) / 255;
 }
 
 bool SystemUsesLightTheme() {
@@ -3264,6 +3321,8 @@ D2D1_RECT_F MuteChoiceRect(const Card& card, int index, float cardWidth) {
 }
 
 constexpr ULONGLONG kCopiedMs = 900;
+constexpr UINT_PTR kLensTimer = 2;  // time to try the lens again (see PrepareGlass)
+constexpr UINT_PTR kNoteTimer = 1;  // the note on a card (kCopiedMs, kMutedMs) is over
 
 std::vector<Card> g_cards;
 std::vector<std::wstring> g_skipped;  // ids of toasts shown without a card (see ApplySnapshot)
@@ -3271,6 +3330,8 @@ std::vector<long long> g_hadCard;     // serials of the toasts that got a card, 
 Hit g_hover;
 Theme g_theme = kDark;
 HMONITOR g_monitor = nullptr;  // where the current stack is shown
+
+extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 ID2D1Factory* g_d2d = nullptr;
 IDWriteFactory* g_dwrite = nullptr;
@@ -3287,6 +3348,12 @@ ID2D1DCRenderTarget* g_target = nullptr;
 HDC g_memDC = nullptr;
 HBITMAP g_bitmap = nullptr;
 SIZE g_bitmapSize{};
+void* g_bits = nullptr;  // g_bitmap's pixels
+HDC g_hitDC = nullptr;   // glass: the shape of the cards that takes the mouse (see DrawHitShape)
+HBITMAP g_hitBitmap = nullptr;
+SIZE g_hitSize{};
+bool g_closing = false;    // the card thread is ending: nothing is drawn any more
+bool g_animating = false;  // while cards move or fade, the card thread draws a frame per screen refresh (see UiThread)
 
 HMONITOR Monitor() {
     return g_monitor ? g_monitor : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -3302,6 +3369,16 @@ RECT WorkArea() {
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfo(Monitor(), &mi);
     return mi.rcWork;
+}
+
+// Where the card window goes on the screen, at a size in pixels.
+POINT WindowPlace(SIZE size) {
+    RECT work = WorkArea();
+    LONG margin = (LONG)(g_settings.margin * Scale() / g_settings.zoom + 0.5f);  // screen pixels, not zoomed
+    return {g_settings.center ? work.left + (work.right - work.left - size.cx) / 2
+            : g_settings.left ? work.left + margin
+                              : work.right - size.cx - margin,
+            g_settings.top ? work.top + margin : work.bottom - size.cy - margin};
 }
 
 // Milliseconds for animations. GetTickCount64 only moves every ~15.6 ms, so on a 144 Hz screen several frames in a
@@ -3989,27 +4066,1215 @@ D2D1_RECT_F Offset(D2D1_RECT_F rect, float x, float y) {
     return {rect.left + x, rect.top + y, rect.right + x, rect.bottom + y};
 }
 
+void GlassFrame();
+void HideGlass();
+RECT GlassPlace();
+
+////////////////////////////////////////////////////////////////////////////////
+// Glass (fork): what the cards are made of. The card window keeps handling the mouse and the keyboard, but in glass it
+// is only a shape nobody can see (DrawHitShape); what it would have shown is a texture in a second, click-through
+// window right under it, over a sheet of glass for every card:
+//
+// * Lens: the screen behind the cards (Desktop Duplication), blurred, tinted and bent at the edges by a shader.
+//   The glass window is kept out of screen captures, or it would see itself; so it isn't in screenshots either.
+// * Blur: Windows' own blurred backdrop (HostBackdropBrush, Windows 11), clipped to each card, with the same tint and
+//   rim on top. Used when the screen can't be captured, or when chosen.
+//
+// Not Windows.Graphics.Capture for the lens: as of Windows 11 26H2 every capture leaves some 30 MB of video memory
+// behind in the process (a 4K monitor's picture), and it can put a yellow frame around the screen.
+//
+// Neither when Windows' transparency effects are off, with high contrast or on battery saver, or when anything here
+// fails: then the cards are solid, drawn as before. Everything runs on the card thread, and the screen is only captured
+// while cards show.
+
+namespace wf = winrt::Windows::Foundation;
+namespace wuc = winrt::Windows::UI::Composition;
+namespace wge = winrt::Windows::Graphics::Effects;
+
+// Interop interfaces that Windhawk's headers don't have.
+MIDL_INTERFACE("29E691FA-4567-4DCA-B319-D0F207EB6807")
+IGlassDesktopInterop : public IUnknown {  // ICompositorDesktopInterop
+    virtual HRESULT STDMETHODCALLTYPE CreateDesktopWindowTarget(HWND hwnd, BOOL topmost, void** result) = 0;
+    virtual HRESULT STDMETHODCALLTYPE EnsureOnThread(DWORD threadId) = 0;
+};
+__CRT_UUID_DECL(IGlassDesktopInterop, 0x29E691FA, 0x4567, 0x4DCA, 0xB3, 0x19, 0xD0, 0xF2, 0x07, 0xEB, 0x68, 0x07)
+
+MIDL_INTERFACE("2FC57384-A068-44D7-A331-30982FCF7177")
+IGlassEffectInterop : public IUnknown {  // IGraphicsEffectD2D1Interop
+    virtual HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR name, UINT* index, int* mapping) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProperty(UINT index, void** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSource(UINT index, void** source) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) = 0;
+};
+__CRT_UUID_DECL(IGlassEffectInterop, 0x2FC57384, 0xA068, 0x44D7, 0xA3, 0x31, 0x30, 0x98, 0x2F, 0xCF, 0x71, 0x77)
+
+// Direct2D's saturation effect, described to the compositor: Windows' blur alone looks washed out under the tint.
+struct SaturationEffect
+    : winrt::implements<SaturationEffect, wge::IGraphicsEffect, wge::IGraphicsEffectSource, IGlassEffectInterop> {
+    SaturationEffect(wge::IGraphicsEffectSource source, float amount) : source_(std::move(source)), amount_(amount) {}
+    winrt::hstring Name() const { return name_; }
+    void Name(winrt::hstring const& name) { name_ = name; }
+    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) noexcept override {
+        *id = {0x5cb2d9cf, 0x327d, 0x459f, {0xa0, 0xce, 0x40, 0xc0, 0xb2, 0x08, 0x6b, 0xf7}};  // CLSID_D2D1Saturation
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR, UINT*, int*) noexcept override { return E_INVALIDARG; }
+    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) noexcept override {
+        *count = 1;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetProperty(UINT index, void** value) noexcept override {
+        if (index) {
+            return E_BOUNDS;
+        }
+        try {
+            *value = winrt::detach_abi(wf::PropertyValue::CreateSingle(amount_).as<wf::IPropertyValue>());
+            return S_OK;
+        } catch (...) {
+            return winrt::to_hresult();
+        }
+    }
+    HRESULT STDMETHODCALLTYPE GetSource(UINT index, void** source) noexcept override {
+        if (index) {
+            return E_BOUNDS;
+        }
+        winrt::copy_to_abi(source_, *source);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) noexcept override {
+        *count = 1;
+        return S_OK;
+    }
+
+   private:
+    winrt::hstring name_ = L"Saturate";
+    wge::IGraphicsEffectSource source_;
+    float amount_;
+};
+
+constexpr wchar_t kGlassClass[] = L"NotificationStacksGlass";
+constexpr int kMaxShapes = 48;            // sheets of glass at once: ten cards, the edges behind them, cards folding
+constexpr float kGlassMargin = 24;        // room for the shadow around the card window, in card units
+constexpr float kGlassPad = 48;           // how far beside the glass window the lens sees, in card units
+constexpr DWORD kFirstFrameMs = 150;      // how long new cards wait for the first picture of the screen
+
+const char kGlassShader[] = R"(
+cbuffer P : register(b0) {
+    float2 win, texSize;          // glass window; the captured part of the screen
+    float2 org, step_;            // the window's place in that; blur direction in texture units
+    float2 contentOrg, contentSize;
+    float scale, lens, tint, bend;
+    float radius, sigma, light, count;
+    float4 color;                 // tint color
+    float4 shapes[144];           // each: center, half size | cos, sin, scale, hover | alpha, darker, clip top, bottom
+};
+Texture2D screen : register(t0);
+Texture2D blurred : register(t1);
+Texture2D content : register(t2);
+SamplerState smp : register(s0);
+
+struct V { float4 pos : SV_Position; float2 uv : TEXCOORD; };
+V VS(uint id : SV_VertexID) {
+    V v; v.uv = float2((id << 1) & 2, id & 2);
+    v.pos = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return v;
+}
+// A picture of the screen comes as the monitor's panel has it: turned, if the monitor is. Here org is the part's place on
+// the monitor, win the monitor's size and count how it is turned (DXGI_MODE_ROTATION).
+float4 Turn(V v) : SV_Target {
+    int2 at = int2(v.pos.xy) + int2(org), last = int2(win) - 1;
+    int turn = (int)count;
+    at = turn == 2 ? int2(at.y, last.x - at.x) : turn == 3 ? last - at : turn == 4 ? int2(last.y - at.y, at.x) : at;
+    return float4(screen.Load(int3(at, 0)).rgb, 1);
+}
+// The captured screen at a quarter of its size.
+float4 Shrink(V v) : SV_Target {
+    float2 px = 1 / texSize;
+    float3 c = screen.SampleLevel(smp, v.uv + px * float2(-1, -1), 0).rgb + screen.SampleLevel(smp, v.uv + px * float2(1, -1), 0).rgb
+             + screen.SampleLevel(smp, v.uv + px * float2(-1, 1), 0).rgb + screen.SampleLevel(smp, v.uv + px * float2(1, 1), 0).rgb;
+    return float4(c / 4, 1);
+}
+float4 Blur(V v) : SV_Target {
+    float3 sum = 0; float total = 0;
+    int n = min((int)ceil(sigma * 2.6), 48);
+    for (int i = -n; i <= n; i++) {
+        float w = exp(-0.5 * i * i / (sigma * sigma));
+        sum += blurred.SampleLevel(smp, v.uv + step_ * i, 0).rgb * w; total += w;
+    }
+    return float4(sum / total, 1);
+}
+// Draws only where the new picture of the screen differs from the last one, to count those pixels.
+float4 Differs(V v) : SV_Target {
+    int3 at = int3(v.pos.xy, 0);
+    if (all(abs(screen.Load(at).rgb - blurred.Load(at).rgb) < 0.002)) discard;
+    return 1;
+}
+float Sd(float2 p, float2 h, float rad) {
+    rad = min(rad, min(h.x, h.y));
+    float2 q = abs(p) - h + rad;
+    return length(max(q, 0)) + min(max(q.x, q.y), 0) - rad;
+}
+// Which way is out. From a rounder rectangle than the drawn one, so that there is no seam in the corners.
+float2 Out(float2 p, float2 h, float rad) {
+    float2 s = p < 0 ? -1 : 1;
+    rad = clamp(rad, 0, min(h.x, h.y) - 1);
+    float2 q = abs(p) - h + rad;
+    if (q.x > 0 && q.y > 0) return s * normalize(q);
+    return q.x > q.y ? float2(s.x, 0) : float2(0, s.y);
+}
+float3 Lin(float3 c) { return pow(max(c, 0), 2.2); }
+float3 Gam(float3 c) { return pow(max(c, 0), 1 / 2.2); }
+float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+float3 Sharp(float2 p) { return screen.SampleLevel(smp, (p + org) / texSize, 0).rgb; }
+float3 Soft(float2 p) { return blurred.SampleLevel(smp, (p + org) / texSize, 0).rgb; }
+
+float4 Main(V v) : SV_Target {
+    float2 p = v.pos.xy;
+    float4 o = 0;  // premultiplied
+    int n = (int)count;
+    [loop] for (int s = 0; s < n; s++) {
+        float4 a = shapes[s * 3], b = shapes[s * 3 + 1], c = shapes[s * 3 + 2];
+        if (c.w < 1e5) continue;  // folded edges cast none
+        float2 q = p - a.xy - float2(0, 4 * scale);
+        q = float2(q.x * b.x + q.y * b.y, q.y * b.x - q.x * b.y);
+        if (any(abs(q) > a.zw + 23 * scale)) continue;
+        float d = Sd(q, a.zw, radius * b.z);
+        o.a = max(o.a, 0.34 * c.x * exp(-max(d, 0) / (7 * scale)) * saturate(3.2 - d / (7 * scale)));
+    }
+    [loop] for (int i = 0; i < n; i++) {
+        float4 a = shapes[i * 3], b = shapes[i * 3 + 1], sh = shapes[i * 3 + 2];
+        float2 q = p - a.xy;
+        q = float2(q.x * b.x + q.y * b.y, q.y * b.x - q.x * b.y);
+        if (any(abs(q) > a.zw + 1)) continue;
+        float rad = radius * b.z, sc = scale * b.z;
+        float d = Sd(q, a.zw, rad);
+        float mask = saturate(0.5 - d) * sh.x * step(sh.z, p.y) * step(p.y, sh.w);
+        if (mask <= 0) continue;
+        float bezel = 16 * sc;
+        float2 g = Out(q, a.zw, max(rad, bezel));
+        float2 nrm = float2(g.x * b.x - g.y * b.y, g.x * b.y + g.y * b.x);
+        float t = saturate(-d / bezel), edge = 1 - t;  // t: 0 at the edge, 1 where the glass is flat
+        // Lit from the top left, and on the far side; a thin bright line just inside the edge.
+        float lit = pow(abs(dot(nrm, normalize(float2(0.55, 0.84)))), 2.5);
+        float hair = saturate(1.35 * sc - abs(d + 0.75 * sc)) * 0.9;
+        float glow = exp(d / (5 * sc)) * (0.35 + 0.65 * lit);
+        float rim = 0.7 * (hair * (0.16 + 0.84 * lit) + glow * 0.16);
+        float4 c;
+        if (lens > 0.5) {
+            // A rounded glass edge: the closer to the rim, the further in the light comes from. Red bends less than blue.
+            float off = bend * b.z * (1 - sqrt(saturate(1 - edge * edge)));
+            float3 clear = float3(Sharp(p - nrm * off * 0.9).r, Sharp(p - nrm * off).g, Sharp(p - nrm * off * 1.1).b);
+            float3 x = lerp(clear, Soft(p - nrm * off), smoothstep(0, 0.75, t));
+            x = max(lerp(Luma(x).xxx, x, lerp(1.12, 1.5, smoothstep(0, 0.8, t))), 0);
+            x = lerp(x, color.rgb, saturate(tint * lerp(0.45, 1, smoothstep(0, 0.7, t)) + sh.y));
+            // What is behind is held to where the text stays readable: dark enough for light text, light enough for dark.
+            float3 l = Lin(x);
+            float y = Luma(l), flat_ = smoothstep(0.1, 0.6, t);
+            if (light < 0.5) {
+                float cap = lerp(0.35, 0.08, flat_), knee = cap * 0.45;
+                if (y > knee) l *= (knee + (cap - knee) * (1 - exp(-(y - knee) / (cap - knee)))) / y;
+            } else {
+                float least = lerp(0.12, 0.34, flat_), knee = least * 1.6;
+                if (y < knee) l = lerp(l, 1, (least + y / knee * (knee - least) - y) / (1 - y));
+            }
+            x = Gam(l);
+            float3 tone = lerp(1, saturate(Soft(p - nrm * bend) * 1.6 + 0.25), 0.45);  // the rim takes the colors behind
+            c = float4(saturate(x + tone * rim), 1);
+        } else {
+            float k = saturate(tint + sh.y);
+            c = float4(color.rgb * k, k) * (1 - saturate(rim)) + saturate(rim);
+        }
+        c = lerp(c, light > 0.5 ? float4(0, 0, 0, 1) : 1, 0.06 * b.w);                                // under the mouse
+        if (light > 0.5) c = lerp(c, float4(0, 0, 0, 1), 0.16 * saturate(1.2 - abs(d + 0.4)));  // white on white needs an edge
+        o = lerp(o, c, mask);
+    }
+    float2 at = p - contentOrg;
+    float4 text = all(at >= 0) && all(at < contentSize) ? content.Load(int3(at, 0)) : 0;
+    return text + o * (1 - text.a);
+}
+)";
+
+struct GlassParams {
+    float win[2], texSize[2];
+    float org[2], step[2];
+    float contentOrg[2], contentSize[2];
+    float scale, lens, tint, bend;
+    float radius, sigma, light, count;
+    float color[4];
+    float shapes[kMaxShapes * 3][4];
+};
+static_assert(sizeof(GlassParams) % 16 == 0);
+
+// A sheet of glass, in pixels of the card window's picture.
+struct GlassShape {
+    float x, y, halfWidth, halfHeight;
+    float cos, sin, scale, hover;
+    float alpha, darker, clipTop, clipBottom;  // the clip is for the edges of folded cards, only seen outside the top one
+};
+constexpr float kNoClip = 1e6f;
+
+struct GlassTexture {
+    winrt::com_ptr<ID3D11Texture2D> texture;
+    winrt::com_ptr<ID3D11ShaderResourceView> view;
+    winrt::com_ptr<ID3D11RenderTargetView> target;
+    UINT width = 0, height = 0;
+
+    void Make(ID3D11Device* device, UINT w, UINT h, DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM) {
+        if (texture && width == w && height == h) {
+            return;
+        }
+        *this = {};
+        D3D11_TEXTURE2D_DESC desc{w, h, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT,
+                                  D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
+        winrt::check_hresult(device->CreateTexture2D(&desc, nullptr, texture.put()));
+        winrt::check_hresult(device->CreateShaderResourceView(texture.get(), nullptr, view.put()));
+        winrt::check_hresult(device->CreateRenderTargetView(texture.get(), nullptr, target.put()));
+        width = w;
+        height = h;
+    }
+};
+
+// Windows.UI.Composition needs a dispatcher queue on its thread; it runs off the card thread's message
+// loop. One for as long as the thread runs, however often the glass is made anew: a thread can't have two, and ending
+// one means handling messages until it is done, which mustn't happen in the middle of drawing. Neither this nor the
+// glass is destroyed when Explorer exits without unloading the mod: their thread is gone by then.
+[[clang::no_destroy]] winrt::Windows::System::DispatcherQueueController g_glassQueue{nullptr};
+
+void StartGlassQueue() {
+    if (g_glassQueue) {
+        return;
+    }
+    using CreateQueue = HRESULT(WINAPI*)(DispatcherQueueOptions, void**);
+    static const auto create = [] {
+        HMODULE messaging = LoadLibraryExW(L"CoreMessaging.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return messaging ? (CreateQueue)(void*)GetProcAddress(messaging, "CreateDispatcherQueueController") : nullptr;
+    }();
+    winrt::check_pointer(create);
+    winrt::check_hresult(create({sizeof(DispatcherQueueOptions), DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE}, winrt::put_abi(g_glassQueue)));
+}
+
+// At the end of the card thread, once its windows are gone.
+void EndGlassQueue() {
+    if (!g_glassQueue) {
+        return;
+    }
+    try {
+        auto done = g_glassQueue.ShutdownQueueAsync();
+        while (done.Status() == wf::AsyncStatus::Started) {  // it may still run the mod's code until then
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+            MSG msg;
+            while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                DispatchMessage(&msg);
+            }
+        }
+    } catch (...) {
+        Wh_Log(L"Ending the glass queue: %08X", (unsigned)winrt::to_hresult());
+    }
+    g_glassQueue = nullptr;
+}
+
+// Owned by the card thread, which waits on it (see UiThread).
+HANDLE g_lookTimer = nullptr;  // when to look for a new picture: ordinary timeouts are 16 ms steps, too coarse for 60 a second
+
+// Everything the glass needs. Made on the card thread; its functions throw.
+struct Glass {
+    winrt::com_ptr<ID3D11Device> device;
+    winrt::com_ptr<ID3D11DeviceContext> context;
+    winrt::com_ptr<ID3D11VertexShader> vertexShader;
+    winrt::com_ptr<ID3D11PixelShader> turn, shrink, blur, main, differs;
+    winrt::com_ptr<ID3D11SamplerState> sampler;
+    winrt::com_ptr<ID3D11RasterizerState> scissor;
+    winrt::com_ptr<ID3D11Buffer> constants;
+    winrt::com_ptr<IDXGISwapChain1> swapChain;
+    GlassTexture content, screen, fresh, scratch, small[2];  // the last two pictures of the screen, and working space
+    winrt::com_ptr<ID3D11Query> anyPixel;
+    // A picture being compared with the one shown (see CompareFrame).
+    HANDLE compared = nullptr;     // set when the graphics card is done; the card thread waits on it (see UiThread)
+    RECT comparedPart{};
+    bool comparing = false;       // not another one until then
+    bool comparisonHolds = false;  // false when the pictures were replaced meanwhile
+    ULONGLONG comparingSince = 0, settledAt = 0;  // settledAt: since when the cards don't move (NowMs)
+
+    HWND window = nullptr;
+    bool ready = false;  // the device and the window are complete
+    wuc::Compositor compositor{nullptr};
+    wuc::Desktop::DesktopWindowTarget target{nullptr};
+    wuc::ContainerVisual root{nullptr}, backdrops{nullptr};
+    wuc::SpriteVisual picture{nullptr};
+    wuc::CompositionBrush backdropBrush{nullptr};
+    struct Backdrop {
+        wuc::ContainerVisual clipBox{nullptr};
+        wuc::InsetClip clip{nullptr};
+        wuc::SpriteVisual sprite{nullptr};
+        wuc::CompositionRoundedRectangleGeometry shape{nullptr};
+    };
+    std::vector<Backdrop> sheets;
+
+    winrt::com_ptr<IDXGIOutputDuplication> duplication;  // the monitor's pictures, only while cards show
+    DXGI_MODE_ROTATION rotation = DXGI_MODE_ROTATION_IDENTITY;
+    ULONGLONG lookedAt = 0;  // when a new picture was last asked for (NowMs)
+
+    Material material = Material::Solid;  // what it is set up for (see Prepare)
+    HMONITOR monitor = nullptr;
+    RECT place{};                        // what it was set up for
+    RECT monitorRect{}, rect{}, seen{};  // the monitor, the glass window, the captured part; on the virtual screen
+    std::vector<GlassShape> shapes;      // what is drawn now, back to front
+    POINT contentAt{};                   // the card window's picture in the glass window
+    SIZE contentSize{};
+
+    ~Glass();
+    void Create(HMONITOR onMonitor);
+    bool Drives(HMONITOR onMonitor);
+    void CreateDevice(HMONITOR onMonitor);
+    void CreateGlassWindow();
+    void Resize(UINT width, UINT height);
+    void Prepare(Material wanted, HMONITOR onMonitor, RECT onScreen);
+    void StartCapture();
+    void StopCapture() noexcept;
+    bool TakeFrame(const RECT* only = nullptr);
+    RECT Reach() const;
+    void CompareFrame();
+    void Compared();
+    DWORD LookAgainIn() const;
+    RECT Bounds() const;
+    void Pass(ID3D11PixelShader* shader, ID3D11RenderTargetView* to, UINT width, UINT height, RECT part, GlassParams& p,
+              std::initializer_list<ID3D11ShaderResourceView*> textures);
+    void Draw();
+    void PlaceBackdrops();
+    void Hide();
+};
+[[clang::no_destroy]] std::unique_ptr<Glass> g_glass;
+ULONGLONG g_glassRetryAt = 0;        // it couldn't be made: not again before this tick (GetTickCount64)
+constexpr ULONGLONG kGlassRetryMs = 60 * 1000;
+int g_lensFails = 0;                 // how often the capture broke while these cards show
+constexpr int kLensTries = 8;        // then Windows' blur for them
+bool g_glassLost = false;            // it broke while these cards show: they go on solid
+bool g_prepareGlass = false;         // the settings changed: set it up again
+Material g_material = Material::Solid;  // what the cards are drawn as now
+
+// Handles no messages, so nothing else can run in between.
+Glass::~Glass() {
+    StopCapture();
+    try {
+        if (target) {
+            target.Root(nullptr);
+            target.Close();
+        }
+    } catch (...) {
+        Wh_Log(L"Closing the glass: %08X", (unsigned)winrt::to_hresult());
+    }
+    try {
+        if (compositor) {
+            compositor.Close();
+        }
+    } catch (...) {
+        Wh_Log(L"Closing the compositor: %08X", (unsigned)winrt::to_hresult());
+    }
+    if (window) {
+        DestroyWindow(window);
+    }
+    if (context) {
+        context->ClearState();
+        context->Flush();
+    }
+    if (compared) {
+        if (comparing) {
+            WaitForSingleObject(compared, 200);  // the graphics card still sets it
+        }
+        CloseHandle(compared);
+    }
+}
+
+// The adapter and output a monitor is connected to; none for one that isn't there any more.
+std::pair<winrt::com_ptr<IDXGIAdapter1>, winrt::com_ptr<IDXGIOutput1>> FindOutput(HMONITOR monitor) {
+    winrt::com_ptr<IDXGIFactory1> factory;
+    winrt::check_hresult(CreateDXGIFactory1(__uuidof(IDXGIFactory1), factory.put_void()));
+    winrt::com_ptr<IDXGIAdapter1> adapter;
+    for (UINT a = 0; factory->EnumAdapters1(a, adapter.put()) == S_OK; a++, adapter = nullptr) {
+        winrt::com_ptr<IDXGIOutput> output;
+        for (UINT o = 0; adapter->EnumOutputs(o, output.put()) == S_OK; o++, output = nullptr) {
+            DXGI_OUTPUT_DESC desc;
+            if (SUCCEEDED(output->GetDesc(&desc)) && desc.Monitor == monitor) {
+                return {adapter, output.try_as<IDXGIOutput1>()};
+            }
+        }
+    }
+    return {};
+}
+
+// Only the graphics card a monitor is connected to can capture it (a laptop has two).
+bool Glass::Drives(HMONITOR onMonitor) {
+    auto adapter = FindOutput(onMonitor).first;
+    winrt::com_ptr<IDXGIAdapter> own;
+    DXGI_ADAPTER_DESC a{}, b{};
+    return !adapter || (SUCCEEDED(device.as<IDXGIDevice>()->GetAdapter(own.put())) && SUCCEEDED(own->GetDesc(&a)) &&
+                        SUCCEEDED(adapter->GetDesc(&b)) && a.AdapterLuid.LowPart == b.AdapterLuid.LowPart &&
+                        a.AdapterLuid.HighPart == b.AdapterLuid.HighPart);
+}
+
+void Glass::Create(HMONITOR onMonitor) {
+    if (!ready) {
+        CreateDevice(onMonitor);
+        CreateGlassWindow();
+        ready = true;
+    }
+}
+
+void Glass::CreateDevice(HMONITOR onMonitor) {
+    auto adapter = FindOutput(onMonitor).first;
+    winrt::check_hresult(D3D11CreateDevice(adapter.get(), adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr,
+                                           0, D3D11_SDK_VERSION, device.put(), nullptr, context.put()));
+    // Loaded only here: the mod also runs in processes that never draw a card.
+    static const auto compile = [] {
+        HMODULE compiler = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return compiler ? (pD3DCompile)(void*)GetProcAddress(compiler, "D3DCompile") : nullptr;
+    }();
+    winrt::check_pointer(compile);
+    auto build = [&](const char* entry, const char* model) {
+        winrt::com_ptr<ID3DBlob> code, errors;
+        HRESULT hr = compile(kGlassShader, sizeof(kGlassShader) - 1, "glass", nullptr, nullptr, entry, model,
+                             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.put(), errors.put());
+        if (FAILED(hr) && errors) {
+            Wh_Log(L"Shader %S: %S", entry, (const char*)errors->GetBufferPointer());
+        }
+        winrt::check_hresult(hr);
+        return code;
+    };
+    auto vs = build("VS", "vs_5_0");
+    winrt::check_hresult(device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, vertexShader.put()));
+    for (auto [entry, shader] : {std::pair{"Turn", &turn}, std::pair{"Shrink", &shrink}, std::pair{"Blur", &blur}, std::pair{"Main", &main}, std::pair{"Differs", &differs}}) {
+        auto ps = build(entry, "ps_5_0");
+        winrt::check_hresult(device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, shader->put()));
+    }
+    D3D11_SAMPLER_DESC sampling{};
+    sampling.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sampling.AddressU = sampling.AddressV = sampling.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sampling.MaxLOD = D3D11_FLOAT32_MAX;
+    winrt::check_hresult(device->CreateSamplerState(&sampling, sampler.put()));
+    D3D11_RASTERIZER_DESC raster{};
+    raster.FillMode = D3D11_FILL_SOLID;
+    raster.CullMode = D3D11_CULL_NONE;
+    raster.ScissorEnable = TRUE;
+    winrt::check_hresult(device->CreateRasterizerState(&raster, scissor.put()));
+    D3D11_BUFFER_DESC buffer{sizeof(GlassParams), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    winrt::check_hresult(device->CreateBuffer(&buffer, nullptr, constants.put()));
+    D3D11_QUERY_DESC query{D3D11_QUERY_OCCLUSION, 0};
+    winrt::check_hresult(device->CreateQuery(&query, anyPixel.put()));
+    compared = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    winrt::check_pointer(compared);
+    winrt::check_pointer(g_lookTimer);
+}
+
+void Glass::CreateGlassWindow() {
+    StartGlassQueue();
+    compositor = wuc::Compositor();
+    // Layered and transparent: clicks beside the cards go to whatever is there.
+    window = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
+                                 WS_EX_NOACTIVATE,
+                             kGlassClass, L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, (HINSTANCE)&__ImageBase, nullptr);
+    if (!window) {
+        winrt::throw_last_error();
+    }
+    SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA);
+    winrt::check_hresult(compositor.as<IGlassDesktopInterop>()->CreateDesktopWindowTarget(window, TRUE, winrt::put_abi(target)));
+    root = compositor.CreateContainerVisual();
+    backdrops = compositor.CreateContainerVisual();
+    picture = compositor.CreateSpriteVisual();
+    root.Children().InsertAtTop(backdrops);
+    root.Children().InsertAtTop(picture);
+    target.Root(root);
+}
+
+void Glass::Resize(UINT width, UINT height) {
+    winrt::com_ptr<IDXGIAdapter> adapter;
+    winrt::com_ptr<IDXGIFactory2> factory;
+    winrt::check_hresult(device.as<IDXGIDevice>()->GetAdapter(adapter.put()));
+    winrt::check_hresult(adapter->GetParent(__uuidof(IDXGIFactory2), factory.put_void()));
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    swapChain = nullptr;  // set again once it is on the window
+    winrt::com_ptr<IDXGISwapChain1> made;
+    winrt::check_hresult(factory->CreateSwapChainForComposition(device.get(), &desc, nullptr, made.put()));
+    wuc::ICompositionSurface surface{nullptr};
+    winrt::check_hresult(
+        compositor.as<ABI::Windows::UI::Composition::ICompositorInterop>()->CreateCompositionSurfaceForSwapChain(
+            made.get(), reinterpret_cast<ABI::Windows::UI::Composition::ICompositionSurface**>(winrt::put_abi(surface))));
+    auto brush = compositor.CreateSurfaceBrush(surface);
+    brush.Stretch(wuc::CompositionStretch::None);
+    picture.Brush(brush);
+    for (wuc::Visual visual : {wuc::Visual(root), wuc::Visual(backdrops), wuc::Visual(picture)}) {
+        visual.Size({(float)width, (float)height});
+    }
+    swapChain = made;
+}
+
+// Sets the glass up for a place on the screen. The window covers the whole height the cards can take, so it neither
+// moves nor changes size while they do.
+void Glass::Prepare(Material wanted, HMONITOR onMonitor, RECT onScreen) {
+    Create(onMonitor);
+    shapes.reserve(128);  // AddSheet can't fail
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(onMonitor, &mi)) {
+        winrt::throw_last_error();
+    }
+    StopCapture();
+    material = wanted;
+    monitor = onMonitor;
+    place = onScreen;
+    monitorRect = mi.rcMonitor;
+    IntersectRect(&rect, &place, &monitorRect);
+    if (IsRectEmpty(&rect)) {
+        winrt::throw_hresult(E_BOUNDS);
+    }
+    UINT width = rect.right - rect.left, height = rect.bottom - rect.top;
+    DXGI_SWAP_CHAIN_DESC1 now{};
+    if (!swapChain || FAILED(swapChain->GetDesc1(&now)) || now.Width != width || now.Height != height) {
+        Resize(width, height);
+    }
+    SetWindowPos(window, g_window, rect.left, rect.top, width, height, SWP_NOACTIVATE);
+    bool lens = material == Material::Lens;
+    if (!SetWindowDisplayAffinity(window, lens ? 0x11 /* WDA_EXCLUDEFROMCAPTURE */ : WDA_NONE)) {
+        winrt::throw_last_error();
+    }
+    backdrops.IsVisible(!lens);
+    if (lens) {
+        StartCapture();
+    } else if (!backdropBrush) {
+        BOOL on = TRUE;
+        winrt::check_hresult(DwmSetWindowAttribute(window, 17 /* DWMWA_USE_HOSTBACKDROPBRUSH */, &on, sizeof(on)));
+        auto host = compositor.CreateHostBackdropBrush();
+        auto effect = winrt::make<SaturationEffect>(wuc::CompositionEffectSourceParameter(L"backdrop"), 1.5f);
+        auto brush = compositor.CreateEffectFactory(effect).CreateBrush();
+        brush.SetSourceParameter(L"backdrop", host);
+        backdropBrush = brush;
+    }
+}
+
+void Glass::StartCapture() {
+    int pad = (int)(kGlassPad * Scale());
+    seen = {rect.left - pad, rect.top - pad, rect.right + pad, rect.bottom + pad};
+    IntersectRect(&seen, &seen, &monitorRect);
+    screen = fresh = scratch = {};
+    auto output = FindOutput(monitor).second;
+    winrt::check_pointer(output.get());
+    winrt::check_hresult(output->DuplicateOutput(device.get(), duplication.put()));
+    DXGI_OUTDUPL_DESC desc;
+    duplication->GetDesc(&desc);
+    rotation = desc.Rotation;
+    settledAt = 0;
+    // New cards wait for the first picture, so that they don't come in dark and then turn to glass.
+    for (ULONGLONG end = GetTickCount64() + kFirstFrameMs; !screen.texture;) {
+        if (TakeFrame()) {
+            std::swap(screen, fresh);
+        }
+        if (!screen.texture) {
+            if (GetTickCount64() > end) {
+                winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_TIMEOUT));
+            }
+            Sleep(1);
+        }
+    }
+}
+
+void Glass::StopCapture() noexcept {
+    duplication = nullptr;
+    comparisonHolds = false;
+}
+
+// Copies the newest picture of the screen into fresh, if there is one: all of what the lens can see, or only a part.
+bool Glass::TakeFrame(const RECT* only) {
+    winrt::com_ptr<ID3D11Texture2D> picture;
+    struct Release {
+        IDXGIOutputDuplication* from = nullptr;
+        ~Release() {
+            if (from) {
+                from->ReleaseFrame();
+            }
+        }
+    } release;
+    lookedAt = NowMs();
+    winrt::com_ptr<IDXGIResource> resource;
+    DXGI_OUTDUPL_FRAME_INFO info{};
+    HRESULT hr = duplication->AcquireNextFrame(0, &info, resource.put());
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+        return false;
+    }
+    winrt::check_hresult(hr);  // also when the resolution changed or a full-screen program took over: set up anew
+    release.from = duplication.get();
+    if (!info.LastPresentTime.QuadPart) {
+        return false;  // only the mouse pointer moved
+    }
+    picture = resource.as<ID3D11Texture2D>();
+    D3D11_TEXTURE2D_DESC desc;
+    picture->GetDesc(&desc);
+    LONG width = monitorRect.right - monitorRect.left, height = monitorRect.bottom - monitorRect.top;
+    bool sideways = rotation == DXGI_MODE_ROTATION_ROTATE90 || rotation == DXGI_MODE_ROTATION_ROTATE270;
+    if ((LONG)desc.Width != (sideways ? height : width) || (LONG)desc.Height != (sideways ? width : height)) {
+        winrt::throw_hresult(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS);
+    }
+    winrt::com_ptr<ID3D11ShaderResourceView> view;
+    winrt::check_hresult(device->CreateShaderResourceView(picture.get(), nullptr, view.put()));
+    fresh.Make(device.get(), seen.right - seen.left, seen.bottom - seen.top);
+    RECT part = only ? *only : RECT{0, 0, (LONG)fresh.width, (LONG)fresh.height};
+    GlassParams p{};
+    p.win[0] = (float)width;
+    p.win[1] = (float)height;
+    p.org[0] = (float)(seen.left - monitorRect.left);
+    p.org[1] = (float)(seen.top - monitorRect.top);
+    p.count = (float)rotation;
+    Pass(turn.get(), fresh.target.get(), fresh.width, fresh.height, part, p, {view.get()});
+    ID3D11ShaderResourceView* nothing = nullptr;
+    context->PSSetShaderResources(0, 1, &nothing);
+    return true;
+}
+
+// The part of the captured picture that can be seen in the cards: as far as the edges bend and the blur reaches.
+RECT Glass::Reach() const {
+    RECT part = Bounds();
+    if (IsRectEmpty(&part)) {
+        return {};
+    }
+    OffsetRect(&part, rect.left - seen.left, rect.top - seen.top);
+    int reach = (int)((g_settings.bend * 1.1f + g_settings.blur * 2.6f + 8) * Scale());
+    InflateRect(&part, reach, reach);
+    RECT all{0, 0, seen.right - seen.left, seen.bottom - seen.top};
+    IntersectRect(&part, &part, &all);
+    return part;
+}
+
+// While the cards rest, a new picture is drawn only if it differs from the one shown. Windows sends a picture whenever
+// anything is drawn, also for the glass window itself, though it isn't in the picture: drawing for every one would go on
+// forever over a still screen. The graphics card compares them, and the card thread doesn't wait for it: with a game on
+// it that can take a while. Compared goes on when it is done.
+void Glass::CompareFrame() {
+    if (comparing) {
+        Compared();
+    }
+    if (comparing) {
+        // The next picture waits for this one. If it takes very long, the graphics driver may have restarted.
+        if (NowMs() - comparingSince > 1000) {
+            winrt::check_hresult(device->GetDeviceRemovedReason());
+        }
+        return;
+    }
+    RECT part = Reach();
+    if (IsRectEmpty(&part) || !TakeFrame(&part)) {
+        return;
+    }
+    GlassParams p{};
+    scratch.Make(device.get(), fresh.width, fresh.height, DXGI_FORMAT_R8_UNORM);
+    context->Begin(anyPixel.get());
+    Pass(differs.get(), scratch.target.get(), fresh.width, fresh.height, part, p, {fresh.view.get(), screen.view.get()});
+    context->End(anyPixel.get());
+    winrt::check_hresult(device.as<IDXGIDevice2>()->EnqueueSetEvent(compared));
+    comparing = comparisonHolds = true;
+    comparedPart = part;
+    comparingSince = NowMs();
+}
+
+void Glass::Compared() {
+    if (!comparing) {
+        return;
+    }
+    UINT64 pixels = 0;
+    HRESULT hr = context->GetData(anyPixel.get(), &pixels, sizeof(pixels), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    winrt::check_hresult(hr);
+    if (hr != S_OK) {
+        return;  // not yet: CompareFrame asks again
+    }
+    comparing = false;
+    if (comparisonHolds && duplication && screen.texture && fresh.texture) {
+        // Only this part of the new picture was copied: the rest of the one shown stays, for when the cards need more room.
+        const RECT& c = comparedPart;
+        D3D11_BOX box{(UINT)c.left, (UINT)c.top, 0, (UINT)c.right, (UINT)c.bottom, 1};
+        context->CopySubresourceRegion(screen.texture.get(), 0, c.left, c.top, 0, fresh.texture.get(), 0, &box);
+        if (pixels) {
+            Draw();
+        }
+    }
+}
+
+// How long until the next look for a new picture: 60 times a second, 30 for cards that stay long (a reminder over a video).
+DWORD Glass::LookAgainIn() const {
+    ULONGLONG now = NowMs(), every = settledAt && now - settledAt > 10000 ? 33 : 16;
+    return now - lookedAt >= every ? 0 : (DWORD)(every - (now - lookedAt));
+}
+
+// The part of the glass window that shows something, with the shadows and what the edges bend in.
+RECT Glass::Bounds() const {
+    float left = kNoClip, top = kNoClip, right = -kNoClip, bottom = -kNoClip, room = (kGlassMargin + 4) * Scale();
+    for (auto& s : shapes) {
+        float reach = std::abs(s.sin) * std::max(s.halfWidth, s.halfHeight);  // tilted while it pops in
+        left = std::min(left, s.x - s.halfWidth - reach);
+        right = std::max(right, s.x + s.halfWidth + reach);
+        top = std::min(top, s.y - s.halfHeight - reach);
+        bottom = std::max(bottom, s.y + s.halfHeight + reach);
+    }
+    if (left > right) {
+        return {};
+    }
+    RECT all{0, 0, rect.right - rect.left, rect.bottom - rect.top};
+    RECT part{(LONG)std::floor(left - room) + contentAt.x, (LONG)std::floor(top - room) + contentAt.y,
+              (LONG)std::ceil(right + room) + contentAt.x, (LONG)std::ceil(bottom + room) + contentAt.y};
+    IntersectRect(&part, &part, &all);
+    return part;
+}
+
+void Glass::Pass(ID3D11PixelShader* shader, ID3D11RenderTargetView* to, UINT width, UINT height, RECT part, GlassParams& p,
+                 std::initializer_list<ID3D11ShaderResourceView*> textures) {
+    ID3D11ShaderResourceView* none[3]{};
+    context->PSSetShaderResources(0, 3, none);
+    context->UpdateSubresource(constants.get(), 0, nullptr, &p, 0, 0);
+    context->OMSetRenderTargets(1, &to, nullptr);
+    D3D11_VIEWPORT viewport{0, 0, (float)width, (float)height, 0, 1};
+    context->RSSetViewports(1, &viewport);
+    context->RSSetScissorRects(1, &part);
+    context->RSSetState(scissor.get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vertexShader.get(), nullptr, 0);
+    context->PSSetShader(shader, nullptr, 0);
+    ID3D11Buffer* buffer = constants.get();
+    context->PSSetConstantBuffers(0, 1, &buffer);
+    ID3D11SamplerState* state = sampler.get();
+    context->PSSetSamplers(0, 1, &state);
+    context->PSSetShaderResources(0, (UINT)textures.size(), textures.begin());
+    context->Draw(3, 0);
+    ID3D11RenderTargetView* nothing = nullptr;
+    context->OMSetRenderTargets(1, &nothing, nullptr);
+}
+
+void Glass::Draw() {
+    if (!swapChain) {
+        return;
+    }
+    bool lens = material == Material::Lens;
+    float scale = Scale();
+    UINT width = rect.right - rect.left, height = rect.bottom - rect.top;
+    GlassParams p{};
+    p.win[0] = (float)width;
+    p.win[1] = (float)height;
+    p.contentOrg[0] = (float)contentAt.x;
+    p.contentOrg[1] = (float)contentAt.y;
+    p.contentSize[0] = (float)contentSize.cx;
+    p.contentSize[1] = (float)contentSize.cy;
+    p.scale = scale;
+    p.lens = lens;
+    // Windows' blur can't hold a bright background down, so it needs a heavier tint for the same readable text.
+    p.tint = lens ? g_settings.tint : std::min(g_settings.tint + 0.26f, 0.95f);
+    p.bend = g_settings.bend * scale;
+    p.radius = g_settings.radius * scale;
+    p.light = Luminance(g_theme.ink) < 0.4f;
+    UINT32 tone = g_settings.cardColor != kNoColor ? g_settings.cardColor : p.light > 0 ? 0xFAFAFC : 0x0E0E11;
+    p.color[0] = ((tone >> 16) & 0xff) / 255.0f;
+    p.color[1] = ((tone >> 8) & 0xff) / 255.0f;
+    p.color[2] = (tone & 0xff) / 255.0f;
+    // Over the limit, the ones at the back go: they are under the others or the oldest.
+    size_t skip = shapes.size() > kMaxShapes ? shapes.size() - kMaxShapes : 0;
+    p.count = (float)(shapes.size() - skip);
+    static_assert(sizeof(GlassShape) == sizeof(float) * 12);
+    for (size_t i = skip; i < shapes.size(); i++) {
+        GlassShape s = shapes[i];
+        s.x += contentAt.x;
+        s.y += contentAt.y;
+        if (s.clipBottom < kNoClip) {
+            s.clipTop += contentAt.y;
+            s.clipBottom += contentAt.y;
+        }
+        memcpy(p.shapes[(i - skip) * 3], &s, sizeof(s));
+    }
+    RECT bounds = Bounds();
+    if (lens) {
+        if (!screen.texture) {
+            return;
+        }
+        p.texSize[0] = (float)screen.width;
+        p.texSize[1] = (float)screen.height;
+        p.org[0] = (float)(rect.left - seen.left);
+        p.org[1] = (float)(rect.top - seen.top);
+        p.sigma = g_settings.blur * scale / 4;
+        // A quarter of the size is plenty for a blurred picture. Only the part around the cards.
+        UINT w = std::max(1u, screen.width / 4), h = std::max(1u, screen.height / 4);
+        small[0].Make(device.get(), w, h);
+        small[1].Make(device.get(), w, h);
+        int reach = (int)(g_settings.bend * scale / 4 + 4), wide = reach + (int)(p.sigma * 2.6f) + 2;
+        auto part = [&](int by) {
+            return RECT{std::max(0L, (bounds.left + (LONG)p.org[0]) / 4 - by), std::max(0L, (bounds.top + (LONG)p.org[1]) / 4 - by),
+                        std::min((LONG)w, (bounds.right + (LONG)p.org[0]) / 4 + by), std::min((LONG)h, (bounds.bottom + (LONG)p.org[1]) / 4 + by)};
+        };
+        Pass(shrink.get(), small[0].target.get(), w, h, part(wide), p, {screen.view.get()});
+        if (p.sigma >= 0.3f) {
+            p.step[0] = 1.0f / w;
+            Pass(blur.get(), small[1].target.get(), w, h, part(wide), p, {nullptr, small[0].view.get()});
+            p.step[0] = 0;
+            p.step[1] = 1.0f / h;
+            Pass(blur.get(), small[0].target.get(), w, h, part(reach), p, {nullptr, small[1].view.get()});
+        }
+    } else {
+        PlaceBackdrops();
+    }
+    winrt::com_ptr<ID3D11Texture2D> back;
+    winrt::com_ptr<ID3D11RenderTargetView> view;
+    winrt::check_hresult(swapChain->GetBuffer(0, __uuidof(ID3D11Texture2D), back.put_void()));
+    winrt::check_hresult(device->CreateRenderTargetView(back.get(), nullptr, view.put()));
+    const float nothing[4]{};
+    context->ClearRenderTargetView(view.get(), nothing);
+    if (!IsRectEmpty(&bounds)) {
+        Pass(main.get(), view.get(), width, height, bounds, p, {screen.view.get(), small[0].view.get(), content.view.get()});
+    }
+    winrt::check_hresult(swapChain->Present(0, 0));  // fails when the graphics driver restarted
+}
+
+// Windows' blur behind every sheet, in its shape.
+void Glass::PlaceBackdrops() {
+    while (sheets.size() < shapes.size()) {
+        Backdrop b;
+        b.clipBox = compositor.CreateContainerVisual();
+        b.clip = compositor.CreateInsetClip();
+        b.clipBox.Clip(b.clip);
+        b.shape = compositor.CreateRoundedRectangleGeometry();
+        b.sprite = compositor.CreateSpriteVisual();
+        b.sprite.Brush(backdropBrush);
+        b.sprite.Clip(compositor.CreateGeometricClip(b.shape));
+        b.clipBox.Children().InsertAtTop(b.sprite);
+        backdrops.Children().InsertAtTop(b.clipBox);
+        sheets.push_back(b);
+    }
+    float height = (float)(rect.bottom - rect.top);
+    for (size_t i = 0; i < sheets.size(); i++) {
+        auto& b = sheets[i];
+        b.clipBox.IsVisible(i < shapes.size());
+        if (i >= shapes.size()) {
+            continue;
+        }
+        const GlassShape& s = shapes[i];
+        bool clipped = s.clipBottom < kNoClip;
+        b.clipBox.Size({(float)(rect.right - rect.left), height});
+        b.clip.TopInset(clipped ? s.clipTop + contentAt.y : 0);
+        b.clip.BottomInset(clipped ? height - s.clipBottom - contentAt.y : 0);
+        wf::Numerics::float2 size{s.halfWidth * 2, s.halfHeight * 2};
+        b.sprite.Size(size);
+        b.sprite.Offset({s.x + contentAt.x - s.halfWidth, s.y + contentAt.y - s.halfHeight, 0});
+        b.sprite.CenterPoint({s.halfWidth, s.halfHeight, 0});
+        b.sprite.RotationAngle(std::atan2(s.sin, s.cos));
+        b.sprite.Opacity(std::clamp(s.alpha, 0.0f, 1.0f));
+        float radius = std::min({g_settings.radius * Scale() * s.scale, s.halfWidth, s.halfHeight});
+        b.shape.Size(size);
+        b.shape.CornerRadius({radius, radius});
+    }
+}
+
+// No cards: gives back what only they need, most of all the pictures. The device and the window stay for the next ones.
+void Glass::Hide() {
+    ShowWindow(window, SW_HIDE);
+    StopCapture();
+    shapes.clear();
+    contentSize = {};
+    content = screen = fresh = scratch = small[0] = small[1] = {};
+    swapChain = nullptr;
+    picture.Brush(nullptr);
+    context->ClearState();
+    context->Flush();
+    if (auto dxgi = device.try_as<IDXGIDevice3>()) {
+        dxgi->Trim();
+    }
+}
+
+// Windows 11: before it, there is no blur to fall back to, and early versions of Windows 10 show a window that is kept out
+// of captures as a black area.
+bool GlassSupported() {
+    static const bool supported = [] {
+        using GetVersion = LONG(WINAPI*)(OSVERSIONINFOW*);
+        auto get = (GetVersion)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+        OSVERSIONINFOW version{sizeof(version)};
+        return get && get(&version) == 0 && version.dwBuildNumber >= 22000;
+    }();
+    return supported;
+}
+
+// The material the settings and Windows allow now.
+Material AllowedMaterial() {
+    if (!GlassSupported() || GetTickCount64() < g_glassRetryAt || g_settings.material == Material::Solid) {
+        return Material::Solid;
+    }
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) && (contrast.dwFlags & HCF_HIGHCONTRASTON)) {
+        return Material::Solid;
+    }
+    DWORD transparency = 1, size = sizeof(transparency);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"EnableTransparency",
+                 RRF_RT_REG_DWORD, nullptr, &transparency, &size);
+    SYSTEM_POWER_STATUS power{};
+    if (!transparency || (GetSystemPowerStatus(&power) && power.SystemStatusFlag == 1)) {  // 1: battery saver
+        return Material::Solid;
+    }
+    // No capture while nobody can see it.
+    return g_lensFails >= kLensTries || g_displayOff || GetSystemMetrics(SM_REMOTESESSION) ? Material::Blur : g_settings.material;
+}
+
+// Makes what takes longest (the graphics device and the shaders, some 0.2 s) before the first card needs it.
+void WarmGlass() {
+    if (AllowedMaterial() == Material::Solid) {
+        return;
+    }
+    try {
+        g_glass = std::make_unique<Glass>();
+        g_glass->Create(Monitor());
+    } catch (...) {
+        Wh_Log(L"No glass yet: %08X", (unsigned)winrt::to_hresult());
+        g_glass.reset();
+    }
+}
+
+// Sets up the glass for the cards about to show, or the next best thing. The card window's place on the screen decides
+// where the glass window goes.
+void PrepareGlass() {
+    g_prepareGlass = false;
+    Material wanted = AllowedMaterial();
+    bool remade = false;
+    while (wanted != Material::Solid) {
+        try {
+            if (g_glass && g_glass->ready && !g_glass->Drives(Monitor())) {
+                g_glass.reset();
+            }
+            if (!g_glass) {
+                g_glass = std::make_unique<Glass>();
+            }
+            g_glass->Prepare(wanted, Monitor(), GlassPlace());
+            break;
+        } catch (...) {
+            Wh_Log(L"%s unavailable: %08X", wanted == Material::Lens ? L"Lens" : L"Blur", (unsigned)winrt::to_hresult());
+            bool lost = g_glass && g_glass->device && FAILED(g_glass->device->GetDeviceRemovedReason());
+            if (lost || !g_glass || !g_glass->ready) {
+                g_glass.reset();
+                if (lost && !remade) {
+                    remade = true;  // the graphics driver restarted since the last cards: once more with a new device
+                    continue;
+                }
+                g_glassRetryAt = GetTickCount64() + kGlassRetryMs;
+                wanted = Material::Solid;
+            } else {
+                if (wanted == Material::Lens && ++g_lensFails < kLensTries) {
+                    // Not while the lock screen or an administrator prompt has the screen, for example: Windows' blur for now,
+                    // and the lens again in 2, 4, 8... seconds, at most a minute, if the cards are still there.
+                    SetTimer(g_window, kLensTimer, std::min(1000u << g_lensFails, 60000u), nullptr);
+                }
+                wanted = wanted == Material::Lens ? Material::Blur : Material::Solid;
+            }
+        }
+    }
+    if (wanted == Material::Solid && g_glass) {
+        HideGlass();
+        if (g_settings.material == Material::Solid) {
+            g_glass.reset();
+        }
+    }
+    if (wanted != g_material) {
+        Wh_Log(L"Cards are %s", wanted == Material::Lens ? L"a lens" : wanted == Material::Blur ? L"Windows' blur" : L"solid");
+    }
+    g_material = wanted;
+}
+
+// The glass broke while it showed (the graphics driver restarted, the monitor went): it is made anew for the next cards,
+// and these go on solid.
+void DropGlass(HRESULT hr) {
+    Wh_Log(L"Glass lost: %08X", (unsigned)hr);
+    g_glass.reset();
+    g_material = Material::Solid;
+    g_glassLost = true;
+}
+
+// The capture ended: a full-screen program, the lock screen or a new resolution does that. Set up again, but not forever.
+void GlassBroke(HRESULT hr) {
+    Wh_Log(L"Capture failed: %08X", (unsigned)hr);
+    g_lensFails++;
+    g_glass->StopCapture();
+    PostMessage(g_window, WM_APP_GLASS, 1, 0);
+}
+
+// Whether the screen has to be watched for changes behind the cards.
+bool GlassLooks() {
+    return g_glass && g_glass->duplication && g_material == Material::Lens && !g_animating;
+}
+
+// Resting cards: looks for a new picture of the screen when it is time to (see UiThread). While cards move, every frame
+// takes the newest.
+void GlassFrame() {
+    if (!GlassLooks() || g_glass->LookAgainIn()) {
+        return;
+    }
+    try {
+        g_glass->CompareFrame();
+        g_glass->lookedAt = NowMs();
+    } catch (...) {
+        GlassBroke(winrt::to_hresult());
+    }
+}
+
+// The graphics card is done comparing.
+void GlassCompared() {
+    if (!g_glass) {
+        return;
+    }
+    try {
+        g_glass->Compared();
+    } catch (...) {
+        g_glass->comparing = false;
+        GlassBroke(winrt::to_hresult());
+    }
+}
+
+void HideGlass() {
+    if (!g_glass) {
+        return;
+    }
+    try {
+        g_glass->Hide();
+    } catch (...) {
+        DropGlass(winrt::to_hresult());
+    }
+}
+
+// Shows the glass with the card window's picture on it, for the card window at a place on the screen.
+bool ShowGlass(POINT at, SIZE size, const void* bits, LONG rowPixels, LONG rows) {
+    try {
+        Glass& glass = *g_glass;
+        winrt::check_pointer(bits);
+        if (glass.content.width < (UINT)rowPixels || glass.content.height < (UINT)rows) {
+            glass.content.Make(glass.device.get(), rowPixels, std::max<UINT>(rows, glass.content.height));
+        }
+        D3D11_BOX box{0, 0, 0, (UINT)size.cx, (UINT)size.cy, 1};
+        glass.context->UpdateSubresource(glass.content.texture.get(), 0, &box, bits, rowPixels * 4, 0);
+        glass.contentAt = {at.x - glass.rect.left, at.y - glass.rect.top};
+        glass.contentSize = size;
+        if (glass.duplication) {
+            glass.settledAt = NowMs();
+            if (glass.TakeFrame()) {
+                std::swap(glass.screen, glass.fresh);
+                glass.comparisonHolds = false;
+            }
+        }
+        glass.Draw();
+        if (!IsWindowVisible(glass.window)) {
+            ShowWindow(glass.window, SW_SHOWNOACTIVATE);
+        }
+        return true;
+    } catch (...) {
+        HRESULT hr = winrt::to_hresult();
+        if (g_glass->material == Material::Lens && g_lensFails < kLensTries && SUCCEEDED(g_glass->device->GetDeviceRemovedReason())) {
+            Wh_Log(L"Lens lost: %08X", (unsigned)hr);
+            g_lensFails++;
+            g_prepareGlass = true;
+        } else {
+            DropGlass(hr);
+        }
+        return false;
+    }
+}
+
+// A sheet of glass where a card would be filled, with the transform the card is drawn with.
+void AddSheet(D2D1_RECT_F rect, float alpha, float darker, bool hovered, const D2D1_RECT_F* clip) {
+    D2D1_MATRIX_3X2_F m;
+    g_target->GetTransform(&m);
+    float grow = std::hypot(m._11, m._12), scale = Scale();
+    if (grow < 0.02f || alpha < 0.004f) {
+        return;
+    }
+    float x = (rect.left + rect.right) / 2, y = (rect.top + rect.bottom) / 2;
+    GlassShape sheet{(x * m._11 + y * m._21 + m._31) * scale, (x * m._12 + y * m._22 + m._32) * scale,
+                               (rect.right - rect.left) / 2 * grow * scale, (rect.bottom - rect.top) / 2 * grow * scale,
+                               m._11 / grow, m._12 / grow, grow, hovered ? 1.0f : 0.0f,
+                               std::min(alpha, 1.0f), darker, clip ? clip->top * scale : -kNoClip, clip ? clip->bottom * scale : kNoClip};
+    // The edges of folded cards go under all cards: while the others make room, a stack's edges can reach over the next.
+    auto& shapes = g_glass->shapes;
+    if (shapes.size() >= shapes.capacity()) {
+        return;
+    }
+    auto at = clip ? std::find_if(shapes.begin(), shapes.end(), [](const GlassShape& s) { return s.clipBottom >= kNoClip; }) : shapes.end();
+    shapes.insert(at, sheet);
+}
+
+// Whether the cards are drawn in glass now (either kind).
+bool InGlass() {
+    return g_material != Material::Solid && g_glass;
+}
+
+// The part of the screen the cards can take, with room for their shadows.
+RECT GlassPlace() {
+    float scale = Scale();
+    SIZE size{(LONG)(g_settings.width * scale + 0.5f), 0};
+    POINT at = WindowPlace(size);
+    RECT work = WorkArea();
+    LONG room = (LONG)(kGlassMargin * scale);
+    return {at.x - room, work.top - room, at.x + size.cx + room, work.bottom + room};
+}
+
+// Clears a card's shape down to the glass, so that nothing drawn before shows through it.
+void ClearRounded(D2D1_RECT_F rect, float radius) {
+    ID2D1DeviceContext* context = nullptr;
+    if (SUCCEEDED(g_target->QueryInterface(__uuidof(ID2D1DeviceContext), (void**)&context))) {
+        context->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        FillRounded(rect, radius, 0, 0);
+        context->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        context->Release();
+    }
+}
+
+// Buttons and the reply box: on glass a little more of the text's color, else the theme's shades.
+void FillField(D2D1_RECT_F rect, bool over, float alpha) {
+    if (InGlass()) {
+        FillRounded(rect, kFieldRadius, g_theme.ink, (over ? 0.24f : 0.14f) * alpha);
+    } else {
+        FillRounded(rect, kFieldRadius, over ? g_theme.fieldHover : g_theme.field, alpha);
+    }
+}
+
+// Covers a card's content with an empty card.
+void CoverCard(D2D1_RECT_F rect, float alpha) {
+    if (InGlass()) {
+        ClearRounded(rect, g_settings.radius);
+    } else {
+        FillRounded(rect, g_settings.radius, g_theme.card, alpha);
+    }
+}
+
 void DrawCard(Card& card, int index, float x, float alpha) {
     const Theme& theme = g_theme;
+    bool glass = InGlass();
     float cardWidth = g_settings.width - 2 * kPad;
     D2D1_RECT_F rect{x, card.top, x + cardWidth, card.top + card.height};
     bool live = !card.goneAt;
     bool hovered = live && !card.mutedAt && g_hover.card == index;
 
     // Soft shadow: a few widening, fading layers (box-shadow: 0 4px 14px rgba(0,0,0,.35)).
-    for (int layer = 4; layer >= 1; layer--) {
+    for (int layer = glass ? 0 : 4; layer >= 1; layer--) {
         float grow = layer * 2.0f;
         FillRounded(D2D1_RECT_F{rect.left - grow, rect.top - grow + 4, rect.right + grow, rect.bottom + grow + 4},
                     g_settings.radius + grow, 0x000000, 0.06f * g_settings.opacity * alpha);
     }
-    FillRounded(rect, g_settings.radius, hovered && g_hover.part == Part::Body ? theme.cardHover : theme.card,
-                g_settings.opacity * alpha);
+    if (glass) {
+        AddSheet(rect, alpha, 0, hovered && g_hover.part == Part::Body, nullptr);
+        if (live) {
+            ClearRounded(rect, g_settings.radius);
+        }
+    } else {
+        FillRounded(rect, g_settings.radius, hovered && g_hover.part == Part::Body ? theme.cardHover : theme.card,
+                    g_settings.opacity * alpha);
+    }
     if (card.info.priority) {
         // Reminders, alarms and calls: accent outline and a bar along the left edge.
         StrokeRounded(rect, g_settings.radius, g_settings.priorityColor, alpha, 1.5f);
         FillRounded(D2D1_RECT_F{rect.left + 4, rect.top + g_settings.radius, rect.left + 7, rect.bottom - g_settings.radius}, 1.5f,
                     g_settings.priorityColor, alpha);
-    } else {
+    } else if (!glass) {
         StrokeRounded(rect, g_settings.radius, theme.border, theme.borderAlpha * alpha, 1);
     }
 
@@ -4077,7 +5342,7 @@ void DrawCard(Card& card, int index, float x, float alpha) {
                         textTop + kLine};
         DrawString(L"+" + std::to_wstring(card.burst - 1), g_badgeFormat, box, theme.ink, 0.55f * alpha);
     }
-    if (ID2D1SolidColorBrush* ink = Brush(theme.ink, 0.8f * alpha)) {
+    if (ID2D1SolidColorBrush* ink = Brush(theme.ink, (glass ? 0.86f : 0.8f) * alpha)) {
         if (card.text) {
             g_target->DrawTextLayout(D2D1_POINT_2F{textLeft, textTop + kLine}, card.text, ink, D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
@@ -4088,7 +5353,7 @@ void DrawCard(Card& card, int index, float x, float alpha) {
     if (card.info.hasInput) {
         D2D1_RECT_F box = Offset(InputRect(card), rect.left, rect.top);
         bool over = hovered && g_hover.part == Part::Input;
-        FillRounded(box, kFieldRadius, over || card.info.inputFocused ? theme.fieldHover : theme.field, alpha);
+        FillField(box, over || card.info.inputFocused, alpha);
         if (card.info.inputFocused) {
             StrokeRounded(box, kFieldRadius, card.info.priority ? g_settings.priorityColor : 0x0866ff, alpha, 1.5f);
         }
@@ -4127,7 +5392,7 @@ void DrawCard(Card& card, int index, float x, float alpha) {
             D2D1_POINT_2F center{(button.left + button.right) / 2, (button.top + button.bottom) / 2};
             g_target->SetTransform(D2D1::Matrix3x2F::Scale(s, s, center) * before);
         }
-        FillRounded(button, kFieldRadius, over ? theme.fieldHover : theme.field, alpha);
+        FillField(button, over, alpha);
         DrawString(card.info.buttons[i], g_buttonFormat, button, theme.ink, alpha);
         if (bounce) {
             g_target->SetTransform(before);
@@ -4136,10 +5401,10 @@ void DrawCard(Card& card, int index, float x, float alpha) {
 
     // Just muted: a moon in the avatar's place and until when, over the card's content.
     if (card.mutedAt) {
-        FillRounded(rect, g_settings.radius, theme.card, alpha);
+        CoverCard(rect, alpha);
         float cx = rect.left + kCardPadX + kAvatar / 2, cy = rect.top + card.height / 2;
-        FillRounded({cx - kAvatar / 2, cy - kAvatar / 2, cx + kAvatar / 2, cy + kAvatar / 2}, kAvatar / 2, theme.field,
-                    alpha);
+        FillRounded({cx - kAvatar / 2, cy - kAvatar / 2, cx + kAvatar / 2, cy + kAvatar / 2}, kAvatar / 2,
+                    glass ? theme.ink : theme.field, glass ? 0.14f * alpha : alpha);
         if (g_bigIconFormat) {
             DrawString(L"\xE708", g_bigIconFormat, {cx - kAvatar / 2, cy - kAvatar / 2, cx + kAvatar / 2, cy + kAvatar / 2},
                        theme.ink, alpha);
@@ -4151,14 +5416,14 @@ void DrawCard(Card& card, int index, float x, float alpha) {
 
     // The open mute list covers the card's content.
     if (hovered && card.muteOpen) {
-        FillRounded(rect, g_settings.radius, theme.card, alpha);
+        CoverCard(rect, alpha);
         DrawString(PolishUI() ? L"Wycisz na" : L"Mute for", g_fieldFormat,
                    {rect.left + kMuteLabelLeft, rect.top, rect.left + kMuteLabelLeft + kMuteLabelWidth, rect.bottom},
                    theme.ink, alpha);
         for (int i = 0; i < kMuteTimeCount; i++) {
             D2D1_RECT_F chip = Offset(MuteChoiceRect(card, i, cardWidth), rect.left, rect.top);
             bool over = g_hover.part == Part::MuteChoice && g_hover.index == i;
-            FillRounded(chip, kFieldRadius, over ? theme.fieldHover : theme.field, alpha);
+            FillField(chip, over, alpha);
             DrawString(kMuteTimes[i].label, g_buttonFormat, chip, theme.ink, alpha);
         }
     }
@@ -4220,6 +5485,10 @@ bool DrawStackBehind(const Card& front, ULONGLONG now, bool playful) {
         float outer = g_settings.top ? front.top + front.height + k * kPeek : front.top - k * kPeek;
         D2D1_RECT_F rect{kPad + inset, g_settings.top ? outer - tall : outer, kPad + cardWidth - inset,
                          g_settings.top ? outer : outer + tall};
+        if (InGlass()) {
+            AddSheet(rect, alpha, 0.12f * k, false, &strip);
+            continue;
+        }
         FillRounded(Offset(rect, 0, 2), g_settings.radius, 0x000000, 0.12f * g_settings.opacity * alpha);
         FillRounded(rect, g_settings.radius, Mix(theme.card, theme.fieldHover, 0.45f * k), g_settings.opacity * alpha);
         StrokeRounded(rect, g_settings.radius, theme.border, theme.borderAlpha * alpha, 1);
@@ -4245,8 +5514,67 @@ bool DrawStackBehind(const Card& front, ULONGLONG now, bool playful) {
     return animating;
 }
 
+// In glass, the card window itself shows nothing (ShowGlass does); it only has to be there for the mouse. Windows sends
+// clicks to a layered window where its picture isn't fully transparent, so the cards are drawn in a black nobody can see.
+HDC DrawHitShape(SIZE size, float scale) {
+    if (!g_hitDC) {
+        g_hitDC = CreateCompatibleDC(nullptr);
+    }
+    if (size.cx != g_hitSize.cx || size.cy != g_hitSize.cy) {
+        BITMAPINFO bi{};
+        bi.bmiHeader = {sizeof(BITMAPINFOHEADER), size.cx, -size.cy, 1, 32, BI_RGB};
+        void* bits = nullptr;
+        HBITMAP bitmap = CreateDIBSection(g_hitDC, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!bitmap || !SelectObject(g_hitDC, bitmap)) {
+            if (bitmap) {
+                DeleteObject(bitmap);
+            }
+            return nullptr;
+        }
+        if (g_hitBitmap) {
+            DeleteObject(g_hitBitmap);
+        }
+        g_hitBitmap = bitmap;
+        g_hitSize = size;
+    }
+    RECT all{0, 0, size.cx, size.cy};
+    g_target->BindDC(g_hitDC, &all);
+    g_target->SetDpi(96, 96);  // the sheets are in pixels
+    g_target->BeginDraw();
+    D2D1_COLOR_F transparent{0, 0, 0, 0};
+    g_target->Clear(&transparent);
+    for (auto& s : g_glass->shapes) {
+        if (s.clipBottom >= kNoClip && s.alpha > 0.05f) {  // where the cards are now, also while they come in
+            g_target->SetTransform(D2D1::Matrix3x2F(s.cos, s.sin, -s.sin, s.cos, s.x, s.y));
+            FillRounded({-s.halfWidth, -s.halfHeight, s.halfWidth, s.halfHeight}, g_settings.radius * scale * s.scale, 0, 2 / 255.0f);
+        }
+    }
+    g_target->SetTransform(D2D1::Matrix3x2F::Identity());
+    g_target->EndDraw();
+    return g_hitDC;
+}
+
 // Returns whether anything is still animating.
 bool Render() {
+    if (!g_cards.empty()) {
+        // The glass is set up when cards come and stays until they are gone, unless they go to another place.
+        bool hidden = !IsWindowVisible(g_window);
+        RECT place = GlassPlace();
+        if (!g_glassLost && (hidden || g_prepareGlass || (InGlass() && (g_glass->monitor != Monitor() || !EqualRect(&g_glass->place, &place))))) {
+            ULONGLONG start = NowMs();
+            if (InSendMessage()) {  // Windows refuses calls to other apartments from here: right after it, then
+                PostMessage(g_window, WM_APP_GLASS, 0, 0);
+            } else {
+                PrepareGlass();
+            }
+            // The time it took (the lens waits for its first picture) isn't taken from the cards' way in.
+            for (ULONGLONG took = hidden ? NowMs() - start : 0; Card& card : g_cards) {
+                for (ULONGLONG* at : {&card.shownAt, &card.goneAt, &card.foldedAt}) {
+                    *at += *at ? took : 0;
+                }
+            }
+        }
+    }
     ULONGLONG now = NowMs();
     for (auto& c : g_cards) {
         if (c.copiedAt && !c.goneAt && now - c.copiedAt >= kCopiedMs) {
@@ -4266,6 +5594,10 @@ bool Render() {
                                  }),
                   g_cards.end());
     if (g_cards.empty()) {
+        HideGlass();
+        g_glassLost = false;  // the next cards try again
+        g_lensFails = 0;
+        KillTimer(g_window, kLensTimer);
         ShowWindow(g_window, SW_HIDE);
         g_hover = {};
         // The window hid under the mouse: no WM_MOUSELEAVE may come, and the next cards mustn't wait for one.
@@ -4326,10 +5658,9 @@ bool Render() {
         }
         BITMAPINFO bi{};
         bi.bmiHeader = {sizeof(BITMAPINFOHEADER), size.cx, -size.cy, 1, 32, BI_RGB};
-        void* bits = nullptr;
-        g_bitmap = CreateDIBSection(g_memDC, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        g_bitmap = CreateDIBSection(g_memDC, &bi, DIB_RGB_COLORS, &g_bits, nullptr, 0);
         SelectObject(g_memDC, g_bitmap);
-        g_bitmapSize = size;
+        g_bitmapSize = g_bits ? size : SIZE{};
     }
     RECT bindRect{0, 0, size.cx, size.cy};
     g_target->BindDC(g_memDC, &bindRect);
@@ -4337,6 +5668,10 @@ bool Render() {
     g_target->BeginDraw();
     D2D1_COLOR_F transparent{0, 0, 0, 0};
     g_target->Clear(&transparent);
+    if (InGlass()) {
+        g_glass->shapes.clear();
+    }
+    ULONGLONG noteEnds = ULLONG_MAX;  // when the first note on a card is over
 
     float cardWidth = g_settings.width - 2 * kPad;
     for (size_t i = 0; i < g_cards.size(); i++) {
@@ -4347,7 +5682,10 @@ bool Render() {
         }
         // In bottom corners the folded cards peek out above the card, so it sits lower in its room.
         card.top = g_settings.top ? edges[i] : heightDip - edges[i] + PeekHeight(card);
-        animating |= card.goneAt || card.copiedAt || card.mutedAt || (card.pressedAt && now - card.pressedAt < g_settings.pressMs);
+        animating |= card.goneAt || (card.pressedAt && now - card.pressedAt < g_settings.pressMs);
+        if (!card.goneAt && (card.copiedAt || card.mutedAt)) {  // "Copied" and "Muted until" stand still until they go
+            noteEnds = std::min(noteEnds, card.copiedAt ? card.copiedAt + kCopiedMs : card.mutedAt + kMutedMs);
+        }
         animating |= DrawStackBehind(card, now, playful);
         if (!playful) {
             float in = EaseOut(Progress(now - card.shownAt, g_settings.inMs));
@@ -4391,27 +5729,40 @@ bool Render() {
         g_target->SetTransform(D2D1::Matrix3x2F::Identity());
     }
     g_target->EndDraw();
+    if (noteEnds != ULLONG_MAX && !SetTimer(g_window, kNoteTimer, noteEnds > now ? (UINT)(noteEnds - now) + 1 : 1, nullptr)) {
+        animating = true;
+    }
 
-    RECT work = WorkArea();
-    LONG margin = (LONG)(g_settings.margin * Scale() / g_settings.zoom + 0.5f);  // screen pixels, not zoomed
-    POINT dst{g_settings.center ? work.left + (work.right - work.left - size.cx) / 2
-              : g_settings.left ? work.left + margin
-                                : work.right - size.cx - margin,
-              g_settings.top ? work.top + margin : work.bottom - size.cy - margin};
+    POINT dst = WindowPlace(size);
+    HDC picture = g_memDC;
+    if (InGlass()) {
+        GdiFlush();
+        if (!ShowGlass(dst, size, g_bits, size.cx, size.cy)) {
+            return Render();  // the next best thing
+        }
+        picture = DrawHitShape(size, scale);
+        if (!picture) {
+            DropGlass(E_OUTOFMEMORY);
+            return Render();
+        }
+    }
     POINT src{0, 0};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(g_window, nullptr, &dst, &size, g_memDC, &src, 0, &blend, ULW_ALPHA);
+    UpdateLayeredWindow(g_window, nullptr, &dst, &size, picture, &src, 0, &blend, ULW_ALPHA);
     if (!IsWindowVisible(g_window)) {
         ShowWindow(g_window, SW_SHOWNOACTIVATE);
     }
     SetWindowPos(g_window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (InGlass()) {
+        SetWindowPos(g_glass->window, g_window, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     return animating;
 }
 
-// While cards move or fade, the card thread draws a frame per screen refresh (see UiThread).
-bool g_animating = false;
-
 void Redraw() {
+    if (g_closing) {
+        return;
+    }
     g_animating = Render();
 }
 
@@ -4585,16 +5936,51 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ApplySnapshot();
             Redraw();
             return 0;
+        case WM_APP_GLASS:  // the capture ended, or the screen or Windows' settings changed: set the glass up again
+            if (!g_cards.empty()) {
+                if (!wParam) {  // not for the lens' own failure (GlassBroke)
+                    g_glassLost = false;
+                    g_lensFails = 0;
+                }
+                g_prepareGlass = true;
+                Redraw();
+            }
+            return 0;
+        case WM_TIMER:
+            if (wParam == kNoteTimer) {
+                KillTimer(hwnd, kNoteTimer);
+                Redraw();
+            } else if (wParam == kLensTimer) {
+                KillTimer(hwnd, kLensTimer);
+                PostMessage(hwnd, WM_APP_GLASS, 1, 0);
+            }
+            return 0;
+        case WM_DISPLAYCHANGE:
+            if (MONITORINFO mi{sizeof(mi)}; g_monitor && !GetMonitorInfoW(g_monitor, &mi)) {
+                g_monitor = nullptr;  // it is gone: the primary one, then
+            }
+            PostMessage(hwnd, WM_APP_GLASS, 0, 0);
+            return 0;
+        case WM_SETTINGCHANGE:  // transparency effects or high contrast may have been turned on or off
+            if ((AllowedMaterial() == Material::Solid) != (g_material == Material::Solid)) {
+                PostMessage(hwnd, WM_APP_GLASS, 0, 0);
+            }
+            break;
         case WM_APP_CENTER:
             SetWindowTextW(hwnd, wParam ? kCenterTitle : kCardTitle);
             return 0;
         case WM_POWERBROADCAST:
+            if (wParam == PBT_APMRESUMEAUTOMATIC ||
+                ((wParam == PBT_APMPOWERSTATUSCHANGE || wParam == PBT_POWERSETTINGCHANGE) && (AllowedMaterial() == Material::Solid) != (g_material == Material::Solid))) {
+                PostMessage(hwnd, WM_APP_GLASS, 0, 0);  // battery saver, or a capture that slept
+            }
             if (wParam == PBT_POWERSETTINGCHANGE) {
                 auto setting = (const POWERBROADCAST_SETTING*)lParam;
                 if (IsEqualGUID(setting->PowerSetting, kDisplayState) && setting->DataLength >= sizeof(DWORD)) {
                     bool off = *(const DWORD*)setting->Data == 0;  // 1 on, 2 dimmed
                     if (g_displayOff != off) {
                         Wh_Log(L"Screen %s", off ? L"off" : L"on");
+                        PostMessage(hwnd, WM_APP_GLASS, 0, 0);  // no lens while it is off
                     }
                     g_displayOff = off;
                     g_screenOff = off && g_settings.holdScreenOff;
@@ -4612,6 +5998,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_APP_SETTINGS:
             // Size, lines, colors and avatars change the cards already shown.
             LoadSettings();
+            g_prepareGlass = true;
+            g_glassLost = false;
+            g_lensFails = 0;
+            g_glassRetryAt = 0;
             g_screenOff = g_displayOff && g_settings.holdScreenOff;
             g_theme = CurrentTheme();
             for (auto& card : g_cards) {
@@ -4683,7 +6073,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_KILLFOCUS:
-            EndTyping();
+            if (!g_closing) {  // also sent while the window is destroyed
+                EndTyping();
+            }
             return 0;
         case WM_CHAR: {
             Card* card = TypingCard();
@@ -4840,6 +6232,12 @@ void ReleaseResources() {
     if (g_memDC) {
         DeleteDC(g_memDC);
     }
+    if (g_hitDC) {
+        DeleteDC(g_hitDC);
+    }
+    if (g_hitBitmap) {
+        DeleteObject(g_hitBitmap);
+    }
     for (IUnknown* object : std::initializer_list<IUnknown*>{g_target, g_badgeFormat, g_iconFormat, g_bigIconFormat, g_fieldFormat, g_buttonFormat, g_letterFormat,
                                                              g_textFormat, g_titleFormat, g_dwrite, g_wic, g_d2d}) {
         if (object) {
@@ -4847,8 +6245,6 @@ void ReleaseResources() {
         }
     }
 }
-
-extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 DWORD WINAPI UiThread(LPVOID) {
     if (!IsShellProcess()) {
@@ -4870,23 +6266,52 @@ DWORD WINAPI UiThread(LPVOID) {
     } else if (!RegisterClassW(&wc)) {
         Wh_Log(L"Registering the window class failed (%lu)", GetLastError());
     } else {
+        WNDCLASSW glassClass{};
+        glassClass.lpfnWndProc = DefWindowProcW;
+        glassClass.hInstance = wc.hInstance;
+        glassClass.lpszClassName = kGlassClass;
+        RegisterClassW(&glassClass);  // without it the cards are solid
         g_window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kWindowClass,
                                    kCardTitle, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
         Wh_Log(L"Card window %p (error %lu)", g_window.load(), g_window ? 0 : GetLastError());
+        g_lookTimer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+        if (!g_lookTimer) {
+            g_lookTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+        }
+        WarmGlass();
         // Out-of-context window events arrive through this thread's message loop.
         g_eventHook = HookBannerEvents();
         // Tells when the screen goes off and on (and its state now, right away).
         HPOWERNOTIFY power = g_window ? RegisterPowerSettingNotification(g_window, &kDisplayState,
                                                                          DEVICE_NOTIFY_WINDOW_HANDLE)
                                       : nullptr;
+        HPOWERNOTIFY saving = g_window ? RegisterPowerSettingNotification(g_window, &kPowerSaving, DEVICE_NOTIFY_WINDOW_HANDLE)
+                                       : nullptr;
         // Waiting on the stop event directly: a WM_QUIT posted before this thread had a message queue would be lost.
         // While animating it doesn't wait: after the messages, DwmFlush waits for the next screen refresh and a frame
         // is drawn, so animations run at the monitor's rate (60, 144 Hz...) instead of a ~64 Hz timer.
         for (;;) {
-            DWORD woke = MsgWaitForMultipleObjects(1, &g_stopEvent, FALSE, g_animating ? 0 : INFINITE, QS_ALLINPUT);
+            HANDLE events[3] = {g_stopEvent};
+            DWORD count = 1;
+            if (g_glass && g_glass->compared) {
+                events[count++] = g_glass->compared;
+            }
+            if (g_lookTimer) {
+                events[count++] = g_lookTimer;
+            }
+            if (GlassLooks() && g_lookTimer) {
+                LARGE_INTEGER due;
+                due.QuadPart = -10000LL * std::max<DWORD>(g_glass->LookAgainIn(), 1);
+                SetWaitableTimer(g_lookTimer, &due, 0, nullptr, nullptr, FALSE);
+            }
+            DWORD woke = MsgWaitForMultipleObjects(count, events, FALSE, g_animating ? 0 : INFINITE, QS_ALLINPUT);
             if (woke == WAIT_OBJECT_0 || woke == WAIT_FAILED) {
                 break;
             }
+            if (g_glass && woke == WAIT_OBJECT_0 + 1 && events[1] == g_glass->compared) {
+                GlassCompared();
+            }
+            GlassFrame();
             MSG msg;
             while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&msg);  // keys to WM_CHAR for the reply typed on a card
@@ -4906,14 +6331,28 @@ DWORD WINAPI UiThread(LPVOID) {
         if (power) {
             UnregisterPowerSettingNotification(power);
         }
+        if (saving) {
+            UnregisterPowerSettingNotification(saving);
+        }
+        g_closing = true;
+        g_glass.reset();
+        g_material = Material::Solid;
         HWND window = g_window.exchange(nullptr);
         DestroyWindow(window);
+        EndGlassQueue();
+        if (g_lookTimer) {
+            CloseHandle(g_lookTimer);
+            g_lookTimer = nullptr;
+        }
+        UnregisterClassW(kGlassClass, wc.hInstance);
         UnregisterClassW(kWindowClass, wc.hInstance);
     }
     if (!g_softSound.empty()) {
         PlaySoundW(nullptr, nullptr, 0);  // stop a quieter sound before g_softSound is freed
     }
     ReleaseResources();
+    // Not winrt::clear_factory_cache(): it crashes when built with Windhawk's compiler (a misaligned 16-byte exchange).
+    // What stays cached are a few of Windows' own factories.
     CoUninitialize();
     return 0;
 }
