@@ -56,16 +56,18 @@ cards; "this fork" below marks what was added. Don't turn on both mods at once.
   separately.
 * **After the screen was off** (this fork): Windows shows what you missed one notification after another, each
   for several seconds. Here they are kept back while the screen is off and all show together when it comes back on,
-  stacked by app, with one sound.
+  stacked by app, with one sound. Can be turned off.
 * **Phone Link duplicates** (this fork): when a message comes both from an app on this PC (Discord, Claude in
   the browser) and from your phone through Phone Link, it gets one card and one sound. If the PC's copy comes
   first, the phone's gets no card; if the phone's comes first, the PC's takes over its card in place, so clicking
-  and replying go to the app on this PC. Both stay in the notification center. Messages count as the same when
-  their text matches (short ones also need the same app or sender) and they arrive within 10 seconds.
-* **History** (this fork): every notification the mod sees is written to a small SQLite database
-  (`notification-history.db` in the mod's storage folder, see the log when the mod starts), with what the mod did
-  with it: shown, held while the screen was off, muted, a duplicate that got no card, or a card taken over by the
-  PC's copy. The `recent` view lists the newest first, with readable times.
+  and replying go to the app on this PC. Both stay in the notification center. Messages count as the same when they
+  arrive within 10 seconds with the same text and sender; for longer texts the same app is enough.
+* **History** (this fork, off by default): writes every notification the mod sees to a small SQLite database, with
+  what became of it: shown (alone or in a stack), held while the screen was off, muted, withdrawn by the app before it showed, a duplicate
+  that got no card, or a card replaced by the PC's copy. The `recent` view lists the newest first, with readable times.
+  `notification-history.db` is in a folder of its own in the mod's storage folder, which only your Windows account and
+  administrators can open. It is not encrypted and holds the full text, including one-time codes. The mod sends it
+  nowhere.
 * **Chat formatting**: \*\*bold\*\*, \*italic\*, \_\_underline\_\_, \~\~strike\~\~ and \`code\` left in the text by
   chat apps are shown formatted (can be turned off).
 * **Sound** plays when the card shows, not when Windows gets to the notification's banner later, so a few
@@ -82,7 +84,7 @@ cards; "this fork" below marks what was added. Don't turn on both mods at once.
 * **Stacking** (this fork): notifications from the same app (or any app) that come in a row stack into one card.
 * **Sound**: when the card shows, as Windows plays it, or none; your own sound file; quieter repeats from the same
   app (notification cooldown, this fork).
-* **Phone Link duplicates** and how many days of **history** to keep (this fork).
+* **Phone Link duplicates**, and how many days of **history** to keep, if any (this fork).
 * **Per-app rules**: for a single app (by the name shown on its notifications), hide the buttons, the reply
   box or the avatar, or don't show cards for it at all; its notifications still go to the notification center.
 
@@ -113,7 +115,8 @@ banners back.
   caret movement or selection.
 * Phone Link duplicates: with the sound *As Windows plays it*, Windows still plays both sounds. A phone copy that
   came first counts towards Phone Link's quieter repeats, not the PC app's. A card being typed into, folded into a
-  stack or already gone isn't taken over: the PC's copy then gets no card of its own.
+  stack or already gone isn't taken over: the PC's copy then gets no card of its own. When Windows shows one of the
+  copies before it stores it, both can get a card and a sound.
 */
 // ==/WindhawkModReadme==
 
@@ -252,9 +255,9 @@ banners back.
     $description: Like Android's notification cooldown. The first notification from an app plays at full volume; more from the same app within a minute play at half, then a quarter, then silently, until the app has been quiet for a minute. Reminders, alarms and calls are never quieted. Only with "When the card shows".
   $name: Sound
 - history:
-  - days: 30
+  - days: 0
     $name: Keep for (days)
-    $description: Every notification the mod sees is written to notification-history.db in the mod's storage folder (the mod's log names it when it starts), with what the mod did with it. Older entries are removed. 0 writes no history (the file stays).
+    $description: 0 (the default) writes nothing. Otherwise every notification the mod sees is written to notification-history.db in the mod's storage folder, with what became of it, and removed after this many days. Only your Windows account and administrators can open the file, but it is not encrypted and holds the full text, including one-time codes. Going back to 0 stops the writing but keeps the file.
   $name: Notification history
 - appRules:
   - - app: ""
@@ -277,8 +280,10 @@ banners back.
 // ==/WindhawkModSettings==
 
 #include <windows.h>
+#include <aclapi.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <sddl.h>
 #include <shellscalingapi.h>
 #include <uiautomation.h>
 #include <wincodec.h>
@@ -300,10 +305,6 @@ banners back.
 #include <mutex>
 #include <string>
 #include <vector>
-
-#ifndef Log
-#define Log(format, ...) Wh_Log(format, ##__VA_ARGS__)
-#endif
 
 // The banner window title in every Windows display language (String resource \ActionCenter\AC_ToastCenter_Title in
 // Windows.UI.ShellCommon.<locale>.pri). The list comes from the "Notifications placement" mod by m417z, which collected
@@ -464,13 +465,13 @@ int OffscreenX() {
 
 // The card window (in the shell's explorer). The banner is hidden only while it exists, so if nothing draws cards
 // (explorer restarting, Direct2D unavailable) the normal banners show.
-constexpr wchar_t kWindowClass[] = L"CompactNotifications";
+constexpr wchar_t kWindowClass[] = L"NotificationStacks";
 
 // The card window's title while the mod opens the notification center itself (see OpenCenter): the center is kept
 // off the screen then. A window title is the flag because ShellExperienceHost, an app container, can't open the
 // named objects of explorer, but can find its windows.
-constexpr wchar_t kCardTitle[] = L"Compact Notifications";
-constexpr wchar_t kCenterTitle[] = L"Compact Notifications (center)";
+constexpr wchar_t kCardTitle[] = L"Notification Stacks";
+constexpr wchar_t kCenterTitle[] = L"Notification Stacks (center)";
 
 bool g_explorer = false;  // this copy runs in explorer (else in ShellExperienceHost)
 
@@ -562,9 +563,8 @@ struct ToastInfo {
     std::wstring dupBody;
     std::wstring dupApp;         // the phone app's name, or what names the PC's app (its id, "via claude.ai")
     long long dupArrival = 0;    // the row's ArrivalTime
-    bool suppressed = false;     // the same message as a toast that has (or had) a card: no card of its own
-    std::wstring replaces;       // the id of the Phone Link copy's card this toast takes over in place
-    long long historyId = 0;     // its row in the mod's history (0: none)
+    long long serial = 0;        // unique per toast, for as long as the mod knows it; its row in the mod's history
+    long long twin = 0;          // the serial of the other copy of the same message (0: none known)
 };
 
 constexpr int kUnknown = 0, kNative = 1, kPhoneLink = 2;
@@ -599,7 +599,7 @@ bool LoadSqlite() {
     }
     HMODULE module = LoadLibraryExW(L"winsqlite3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) {
-        Log(L"winsqlite3.dll unavailable");
+        Wh_Log(L"winsqlite3.dll unavailable");
         return false;
     }
     auto get = [module](const char* name) { return (void*)GetProcAddress(module, name); };
@@ -794,7 +794,7 @@ sqlite3* OpenNotificationDb() {
     }
     std::string path = ToUtf8(folder + L"\\wpndatabase.db");
     if (g_sqlite.open_v2(path.c_str(), &g_db, SQLITE_OPEN_READONLY, nullptr) != 0) {
-        Log(L"Opening the notification database failed");
+        Wh_Log(L"Opening the notification database failed");
         if (g_db) {
             g_sqlite.close(g_db);
             g_db = nullptr;
@@ -996,9 +996,6 @@ bool BannerAllowed(const std::wstring& aumid) {
            UserDword(settings + L"\\" + aumid, L"Enabled", 1) && UserDword(settings + L"\\" + aumid, L"ShowBanner", 1);
 }
 
-// The sound for a new card, as Windows would play it for the banner (see CreateFileW_Hook): not for silent toasts,
-// with notification sounds turned off (for all apps or for this one), or for a toast that isn't fresh (cards made
-// for toasts already there when the mod starts). Looping sounds stay with the banner. Returns whether it played.
 void ReadAudio(const std::string& payload, const std::wstring& aumid, ToastInfo& info) {
     info.aumid = aumid;
     for (auto& [tag, content] : Elements(payload, "audio")) {
@@ -1123,13 +1120,16 @@ bool PlaySoftly(const std::wstring& path, float volume, DWORD flags) {
     return PlaySoundW((LPCWSTR)g_softSound.data(), nullptr, flags | SND_MEMORY);
 }
 
+// The sound for a new card, as Windows would play it for the banner (see CreateFileW_Hook): not for silent toasts,
+// with notification sounds turned off (for all apps or for this one), or for a toast that isn't fresh (cards made
+// for toasts already there when the mod starts). Looping sounds stay with the banner. Returns whether it played.
 // volume: 1 as Windows plays it, less from the notification cooldown (0 plays nothing).
 bool PlayCardSound(const ToastInfo& info, const std::wstring& file, float volume = 1) {
     if (info.silent || info.appSound || info.sound.find(L"Looping") != std::wstring::npos) {
         return false;
     }
     if (volume <= 0) {
-        Log(L"Card sound skipped (cooldown)");
+        Wh_Log(L"Card sound skipped (cooldown)");
         return false;
     }
     const std::wstring settings = L"Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings";
@@ -1156,20 +1156,20 @@ bool PlayCardSound(const ToastInfo& info, const std::wstring& file, float volume
             scheme = SchemeSoundFile(L"Notification.Default");
         }
         if ((!file.empty() && PlaySoftly(file, volume, kFlags)) || PlaySoftly(scheme, volume, kFlags)) {
-            Log(L"Card sound played at %d%%", (int)(volume * 100 + 0.5f));
+            Wh_Log(L"Card sound played at %d%%", (int)(volume * 100 + 0.5f));
             return true;
         }
     }
     // Own file from the settings; a missing or broken file falls back to the sound from the Windows sound scheme.
     if (!file.empty() && PlaySoundW(file.c_str(), nullptr, kFlags | SND_FILENAME)) {
-        Log(L"Card sound played (own file)");
+        Wh_Log(L"Card sound played (own file)");
         return true;
     }
     std::wstring alias = info.sound.empty() ? L"Notification.Default" : info.sound;
     if (!PlaySoundW(alias.c_str(), nullptr, kFlags | SND_ALIAS) && alias != L"Notification.Default") {
         PlaySoundW(L"Notification.Default", nullptr, kFlags | SND_ALIAS);
     }
-    Log(L"Card sound played");
+    Wh_Log(L"Card sound played");
     return true;
 }
 
@@ -1306,9 +1306,6 @@ bool DupeCandidate(const ToastInfo& info) {
            (info.source == kNative || (info.source == kPhoneLink && !info.package.empty()));
 }
 
-// The phone's copy and the PC's of one message? The same text, and for short messages also the same app (the phone
-// app's name in the PC app's id or "via ...") or sender (one title in the other). A message cut short on one side
-// (a long one) must match for kDupeCut characters, and also be from the same app or sender.
 // A banner toast continuing a stored one keeps what the worker knows about it as a duplicate.
 void InheritDupe(ToastInfo& to, const ToastInfo& from) {
     to.source = from.source;
@@ -1317,40 +1314,99 @@ void InheritDupe(ToastInfo& to, const ToastInfo& from) {
     to.dupBody = from.dupBody;
     to.dupApp = from.dupApp;
     to.dupArrival = from.dupArrival;
-    to.suppressed = from.suppressed;
-    to.replaces = from.replaces;
-    to.historyId = from.historyId;
+    to.serial = from.serial;
+    to.twin = from.twin;
     if (to.aumid.empty()) {
         to.aumid = from.aumid;
     }
 }
 
-bool SameMessage(const ToastInfo& phone, const ToastInfo& pc) {
+// The phone's copy and the PC's of one message? 0: no, 1: the same app (the phone app's name in the PC app's id or
+// "via ..."), 2: the same sender (one title in the other). The text must be the same, or cut short with an ellipsis on
+// one side. A short text ("ok") proves nothing without the sender: two people can write it at once in one app.
+int MessageMatch(const ToastInfo& phone, const ToastInfo& pc) {
     const std::wstring &a = phone.dupBody, &b = pc.dupBody;
     if (a.empty() || b.empty()) {
-        return false;
+        return 0;
     }
-    bool sameApp = phone.dupApp.size() >= 3 && pc.dupApp.find(phone.dupApp) != std::wstring::npos;
+    // As whole words: "sam" is in "sam (#general)", "ann" isn't in "anna".
     auto within = [](const std::wstring& x, const std::wstring& y) {
-        return x.size() >= 3 && y.find(x) != std::wstring::npos;
+        if (x == y) {
+            return true;
+        }
+        for (size_t at = y.find(x); x.size() >= 3 && at != std::wstring::npos; at = y.find(x, at + 1)) {
+            size_t end = at + x.size();
+            if ((at == 0 || !iswalnum(y[at - 1])) && (end == y.size() || !iswalnum(y[end]))) {
+                return true;
+            }
+        }
+        return false;
     };
-    bool sameSender = within(phone.dupTitle, pc.dupTitle) || within(pc.dupTitle, phone.dupTitle);
+    bool sender = !phone.dupTitle.empty() && !pc.dupTitle.empty() &&
+                  (within(phone.dupTitle, pc.dupTitle) || within(pc.dupTitle, phone.dupTitle));
+    bool app = phone.dupApp.size() >= 3 && pc.dupApp.find(phone.dupApp) != std::wstring::npos;
     if (a == b) {
-        return a.size() >= kDupeShort || sameApp || sameSender;
+        return sender ? 2 : app && a.size() >= kDupeShort ? 1 : 0;
     }
     std::wstring shorter = a.size() < b.size() ? a : b;
     const std::wstring& longer = a.size() < b.size() ? b : a;
+    bool cutShort = false;
     for (const wchar_t* cut : {L"…", L"..."}) {
         size_t n = wcslen(cut);
-        if (shorter.size() > n && shorter.compare(shorter.size() - n, n, cut) == 0) {
+        if (!cutShort && shorter.size() > n && shorter.compare(shorter.size() - n, n, cut) == 0) {
             shorter.resize(shorter.size() - n);
+            cutShort = true;
         }
     }
     while (!shorter.empty() && shorter.back() == L' ') {
         shorter.pop_back();
     }
-    return (sameApp || sameSender) && shorter.size() >= kDupeCut && longer.compare(0, shorter.size(), shorter) == 0;
+    if (!cutShort || shorter.size() < kDupeCut || longer.compare(0, shorter.size(), shorter) != 0) {
+        return 0;
+    }
+    return sender ? 2 : app ? 1 : 0;
 }
+
+// Finds the other copy of a toast among those that came before it. Each toast pairs at most once.
+struct DupeFinder {
+    struct Recent {
+        ToastInfo info;
+        ULONGLONG seenAt;
+    };
+    std::vector<Recent> recent;  // toasts without a copy so far, for kDupeKeepMs
+
+    // The serial of the other copy (0: none yet; the toast then waits for it). The same sender beats the same app,
+    // then the closer arrival wins.
+    long long Twin(const ToastInfo& info, ULONGLONG now) {
+        std::erase_if(recent, [&](const Recent& e) { return now - e.seenAt > kDupeKeepMs; });
+        if (!DupeCandidate(info)) {
+            return 0;
+        }
+        auto best = recent.end();
+        int bestMatch = 0;
+        long long bestGap = 0;
+        for (auto it = recent.begin(); it != recent.end(); ++it) {
+            const ToastInfo& e = it->info;
+            long long gap = std::llabs(e.dupArrival - info.dupArrival);
+            if (e.source == info.source || e.serial == info.serial || gap > kDupeWindow) {
+                continue;
+            }
+            int match = info.source == kPhoneLink ? MessageMatch(info, e) : MessageMatch(e, info);
+            if (match > bestMatch || (match && match == bestMatch && gap < bestGap)) {
+                best = it;
+                bestMatch = match;
+                bestGap = gap;
+            }
+        }
+        if (best == recent.end()) {
+            recent.push_back({info, now});
+            return 0;
+        }
+        long long twin = best->info.serial;
+        recent.erase(best);
+        return twin;
+    }
+};
 
 std::string Column(sqlite3_stmt* stmt, int index) {
     auto data = (const char*)g_sqlite.column_blob(stmt, index);
@@ -1483,6 +1539,11 @@ bool SameToast(const ToastInfo& info, const std::wstring& title, const std::wstr
     return a.compare(0, n, b, 0, n) == 0;
 }
 
+// The same title and the whole text, not only its start.
+bool ExactToast(const ToastInfo& info, const std::wstring& title, const std::wstring& text) {
+    return Plain(info.title) == Plain(title) && Plain(info.text) == Plain(text);
+}
+
 enum class Action { Open, Dismiss, Button };
 
 struct Command {
@@ -1518,13 +1579,14 @@ std::atomic<DWORD> g_shellPid{0};  // ShellExperienceHost, whose window events w
 HWINEVENTHOOK g_eventHook = nullptr;  // owned by the card thread
 
 ////////////////////////////////////////////////////////////////////////////////
-// History (fork): every toast the mod sees and what it did with it, in notification-history.db in the mod's storage
-// folder, through the SQLite that ships with Windows. The worker and the card thread only queue entries; a thread of
-// its own writes them in batches (WAL journal), so a slow or locked file never holds up a card. Without SQLite, or
-// when the file can't be opened, there is no history and nothing else changes.
+// History (fork, off by default): every toast the mod sees and what it did with it, in a SQLite file (see
+// HistoryFolder), through the SQLite that ships with Windows. The worker and the card thread only queue entries; a
+// thread of its own writes them in batches, so a slow or locked file never holds up a card or unloading the mod.
 
-std::atomic<int> g_historyDays{30};        // entries are kept this long; 0: no history
-std::atomic<bool> g_historyBroken{false};  // SQLite or the file failed: stop queueing
+std::atomic<int> g_historyDays{0};         // entries are kept this long; 0: no history
+std::atomic<int> g_historyOffs{0};         // how often it was turned off: what was queued before isn't written
+std::atomic<bool> g_historyUsed{false};    // this is the shell's explorer, the one that sees the toasts
+std::atomic<bool> g_historyBroken{false};  // no SQLite: stop queueing
 std::atomic<bool> g_dupes{true};           // one card for Phone Link duplicates (the setting)
 
 struct HistoryEntry {
@@ -1533,11 +1595,13 @@ struct HistoryEntry {
     long long seenAt = 0, arrival = 0, dbId = 0, partner = 0;
     int source = kUnknown;
     bool priority = false;
+    bool ifNotShown = false;  // Outcome: only while the toast is still held or waiting
     std::wstring aumid, package, app, title, body, titleNorm, bodyNorm, outcome;
 };
 std::mutex g_historyMutex;
 std::vector<HistoryEntry> g_historyQueue;  // guarded by g_historyMutex
-HANDLE g_historyEvent = nullptr;
+HANDLE g_historyEvent = nullptr;  // set when there is an entry, or the setting changed
+HANDLE g_historyStop = nullptr;   // set once the other threads have ended: write what is queued and end
 HANDLE g_historyThread = nullptr;
 constexpr size_t kHistoryQueueMax = 5000;  // the writer is stuck: drop instead of growing without end
 
@@ -1548,8 +1612,8 @@ long long UnixMs() {
     return (long long)(t.QuadPart / 10000) - 11644473600000LL;
 }
 
-// Unique across restarts: the start time in ms, times 1000, counting up.
-long long NewHistoryId() {
+// ToastInfo::serial. Unique across restarts: the start time in ms, times 1000, counting up.
+long long NewSerial() {
     static std::atomic<long long> next{UnixMs() * 1000};
     return next++;
 }
@@ -1564,7 +1628,7 @@ void QueueHistory(HistoryEntry&& entry) {
     }
     {
         std::lock_guard<std::mutex> lock(g_historyMutex);
-        if (g_historyQueue.size() >= kHistoryQueueMax) {
+        if (g_historyDays <= 0 || g_historyQueue.size() >= kHistoryQueueMax) {
             return;
         }
         g_historyQueue.push_back(std::move(entry));
@@ -1572,15 +1636,14 @@ void QueueHistory(HistoryEntry&& entry) {
     SetEvent(g_historyEvent);
 }
 
-// A toast seen for the first time. outcome: shown, held (came with the screen off), suppressed-duplicate.
-void HistoryAdd(const ToastInfo& info, const wchar_t* outcome, long long partner = 0) {
+// A toast seen for the first time. outcome: held (came with the screen off) or waiting (for the card thread).
+void HistoryAdd(const ToastInfo& info, const wchar_t* outcome) {
     HistoryEntry e;
     e.kind = HistoryEntry::Add;
-    e.id = info.historyId;
+    e.id = info.serial;
     e.seenAt = UnixMs();
     e.arrival = info.dupArrival;
     e.dbId = info.dbId;
-    e.partner = partner;
     e.source = info.source;
     e.priority = info.priority;
     e.aumid = info.aumid;
@@ -1609,195 +1672,349 @@ void HistoryEnrich(long long id, const ToastInfo& row) {
     QueueHistory(std::move(e));
 }
 
-// What happened to it later. outcome as above, or replaced (its card went to the PC's copy) or muted.
-void HistoryOutcome(long long id, const wchar_t* outcome, long long partner = 0) {
+// What became of it: shown, muted, duplicate (its copy has the card), replaced (its card went to the PC's copy) or
+// withdrawn (the app took it back before it was shown). An empty outcome only notes the other copy.
+void HistoryOutcome(long long id, const wchar_t* outcome, long long partner = 0, bool ifNotShown = false) {
     HistoryEntry e;
     e.kind = HistoryEntry::Outcome;
     e.id = id;
     e.partner = partner;
+    e.ifNotShown = ifNotShown;
     e.outcome = outcome;
     QueueHistory(std::move(e));
 }
 
-DWORD WINAPI HistoryThread(LPVOID) {
-    struct {
-        int (*open_v2)(const char*, sqlite3**, int, const char*);
-        int (*exec)(sqlite3*, const char*, int (*)(void*, int, char**, char**), void*, char**);
-        int (*prepare_v2)(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
-        int (*bind_int64)(sqlite3_stmt*, int, long long);
-        int (*bind_text16)(sqlite3_stmt*, int, const void*, int, void (*)(void*));
-        int (*bind_null)(sqlite3_stmt*, int);
-        int (*step)(sqlite3_stmt*);
-        int (*reset)(sqlite3_stmt*);
-        int (*finalize)(sqlite3_stmt*);
-        int (*close)(sqlite3*);
-        int (*busy_timeout)(sqlite3*, int);
-        const char* (*errmsg)(sqlite3*);
-    } sql{};
-    HMODULE module = LoadLibraryExW(L"winsqlite3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (module) {
-        auto get = [&](const char* name) { return (void*)GetProcAddress(module, name); };
-        *(void**)&sql.open_v2 = get("sqlite3_open_v2");
-        *(void**)&sql.exec = get("sqlite3_exec");
-        *(void**)&sql.prepare_v2 = get("sqlite3_prepare_v2");
-        *(void**)&sql.bind_int64 = get("sqlite3_bind_int64");
-        *(void**)&sql.bind_text16 = get("sqlite3_bind_text16");
-        *(void**)&sql.bind_null = get("sqlite3_bind_null");
-        *(void**)&sql.step = get("sqlite3_step");
-        *(void**)&sql.reset = get("sqlite3_reset");
-        *(void**)&sql.finalize = get("sqlite3_finalize");
-        *(void**)&sql.close = get("sqlite3_close");
-        *(void**)&sql.busy_timeout = get("sqlite3_busy_timeout");
-        *(void**)&sql.errmsg = get("sqlite3_errmsg");
+// Where the history goes: a folder of its own for each Windows user, which only that user, SYSTEM and administrators can
+// open (the files in it inherit that). The mod's storage folder itself is open to every account and to Store apps.
+// Empty when that can't be made sure of. held: the open folder; it can't be moved or replaced until that is closed.
+std::wstring HistoryFolder(HANDLE& held) {
+    WCHAR storage[MAX_PATH] = L"";
+    if (!Wh_GetModStoragePath(storage, ARRAYSIZE(storage))) {
+        return {};
     }
-    bool loaded = sql.open_v2 && sql.exec && sql.prepare_v2 && sql.bind_int64 && sql.bind_text16 && sql.bind_null &&
-                  sql.step && sql.reset && sql.finalize && sql.close && sql.busy_timeout && sql.errmsg;
-    sqlite3* db = nullptr;
-    sqlite3_stmt *add = nullptr, *enrich = nullptr, *outcome = nullptr;
-    std::wstring path;
-    if (loaded) {
-        WCHAR folder[MAX_PATH] = L"";
-        if (Wh_GetModStoragePath(folder, ARRAYSIZE(folder))) {
-            CreateDirectoryW(folder, nullptr);  // usually there already
-            path = std::wstring(folder) + L"\\notification-history.db";
+    CreateDirectoryW(storage, nullptr);  // usually there already
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return {};
+    }
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    bool haveUser = GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size);
+    CloseHandle(token);
+    PSID user = haveUser ? ((TOKEN_USER*)buffer)->User.Sid : nullptr;
+    LPWSTR sidText = nullptr;
+    if (!user || !ConvertSidToStringSidW(user, &sidText)) {
+        return {};
+    }
+    std::wstring sid = sidText;
+    LocalFree(sidText);
+    std::wstring folder = std::wstring(storage) + L"\\history-" + sid;
+    std::wstring sddl = L"O:" + sid + L"D:P(A;OICI;FA;;;" + sid + L")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    PSECURITY_DESCRIPTOR wanted = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &wanted, nullptr)) {
+        return {};
+    }
+    SECURITY_ATTRIBUTES attributes{sizeof(attributes), wanted, FALSE};
+    CreateDirectoryW(folder.c_str(), &attributes);
+    // Anyone can make folders in the storage folder: only a real folder that belongs to this user will do. Without
+    // FILE_SHARE_DELETE, and with an access right that counts for sharing (FILE_LIST_DIRECTORY).
+    bool ok = false;
+    held = CreateFileW(folder.c_str(), FILE_LIST_DIRECTORY | READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (held != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION file{};
+        PSID owner = nullptr;
+        PSECURITY_DESCRIPTOR current = nullptr;
+        PACL acl = nullptr;
+        BOOL present = FALSE, defaulted = FALSE;
+        ok = GetFileInformationByHandle(held, &file) && (file.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+             !(file.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+             GetSecurityInfo(held, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr,
+                             &current) == ERROR_SUCCESS &&
+             owner && EqualSid(owner, user) && GetSecurityDescriptorDacl(wanted, &present, &acl, &defaulted) &&
+             SetSecurityInfo(held, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                             nullptr, nullptr, acl, nullptr) == ERROR_SUCCESS;
+        LocalFree(current);
+        if (!ok) {
+            CloseHandle(held);
+            held = INVALID_HANDLE_VALUE;
         }
     }
-    constexpr int SQLITE_OPEN_READWRITE = 0x2, SQLITE_OPEN_CREATE = 0x4, SQLITE_OK = 0;
-    bool ready = loaded && !path.empty() &&
-                 sql.open_v2(ToUtf8(path).c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) ==
-                     SQLITE_OK;
-    if (ready) {
-        sql.busy_timeout(db, 2000);
+    LocalFree(wanted);
+    return ok ? folder : std::wstring();
+}
+
+// The history file. Used by the history thread only.
+class HistoryDb {
+public:
+    HistoryDb() {
+        module_ = LoadLibraryExW(L"winsqlite3.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!module_) {
+            return;
+        }
+        loaded_ = Get(open_v2, "sqlite3_open_v2") && Get(exec, "sqlite3_exec") &&
+                  Get(prepare_v2, "sqlite3_prepare_v2") && Get(bind_int64, "sqlite3_bind_int64") &&
+                  Get(bind_text16, "sqlite3_bind_text16") && Get(bind_null, "sqlite3_bind_null") &&
+                  Get(step, "sqlite3_step") && Get(reset, "sqlite3_reset") && Get(finalize, "sqlite3_finalize") &&
+                  Get(close, "sqlite3_close") && Get(busy_timeout, "sqlite3_busy_timeout") &&
+                  Get(errmsg, "sqlite3_errmsg");
+    }
+    ~HistoryDb() {
+        Close();
+        if (module_) {
+            FreeLibrary(module_);
+        }
+    }
+    HistoryDb(const HistoryDb&) = delete;
+    HistoryDb& operator=(const HistoryDb&) = delete;
+
+    bool Loaded() const { return loaded_; }
+    bool IsOpen() const { return db_ != nullptr; }
+
+    bool Open() {
+        std::wstring folder = HistoryFolder(folder_);
+        if (folder.empty()) {
+            Failed(L"no private folder for it");
+            return false;
+        }
+        std::wstring path = folder + L"\\notification-history.db";
+        constexpr int kReadWrite = 0x2, kCreate = 0x4;
         // Times: seen_at in Unix ms (when the mod saw it), arrival as the notification database's ArrivalTime
         // (FILETIME). partner: the id of the other copy of a duplicate.
-        ready = sql.exec(db,
-                         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
-                         "CREATE TABLE IF NOT EXISTS toasts(id INTEGER PRIMARY KEY, seen_at INTEGER NOT NULL, "
-                         "arrival INTEGER, notification_id INTEGER, aumid TEXT, source TEXT, package TEXT, app TEXT, "
-                         "title TEXT, body TEXT, title_norm TEXT, body_norm TEXT, priority INTEGER, outcome TEXT, "
-                         "partner INTEGER);"
-                         "CREATE INDEX IF NOT EXISTS toasts_seen_at ON toasts(seen_at);"
-                         "CREATE VIEW IF NOT EXISTS recent AS SELECT datetime(seen_at / 1000, 'unixepoch', "
-                         "'localtime') AS time, source, coalesce(package, '') AS package, app, title, body, outcome, "
-                         "partner, id FROM toasts ORDER BY seen_at DESC;",
-                         nullptr, nullptr, nullptr) == SQLITE_OK &&
-                sql.prepare_v2(db,
-                               "INSERT OR REPLACE INTO toasts(id, seen_at, arrival, notification_id, aumid, source, "
-                               "package, app, title, body, title_norm, body_norm, priority, outcome, partner) "
-                               "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-                               -1, &add, nullptr) == SQLITE_OK &&
-                sql.prepare_v2(db,
-                               "UPDATE toasts SET arrival = ?2, notification_id = ?3, aumid = ?4, source = ?5, "
-                               "package = ?6, title_norm = ?7, body_norm = ?8 WHERE id = ?1",
-                               -1, &enrich, nullptr) == SQLITE_OK &&
-                sql.prepare_v2(db, "UPDATE toasts SET outcome = ?2, partner = coalesce(?3, partner) WHERE id = ?1", -1,
-                               &outcome, nullptr) == SQLITE_OK;
-        if (!ready) {
-            Log(L"History off: %s", FromUtf8(sql.errmsg(db)).c_str());
+        bool ok = open_v2(ToUtf8(path).c_str(), &db_, kReadWrite | kCreate, nullptr) == kOk &&
+                  busy_timeout(db_, kBusyMs) == kOk &&
+                  Run("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;"
+                      "CREATE TABLE IF NOT EXISTS toasts(id INTEGER PRIMARY KEY, seen_at INTEGER NOT NULL, "
+                      "arrival INTEGER, notification_id INTEGER, aumid TEXT, source TEXT, package TEXT, app TEXT, "
+                      "title TEXT, body TEXT, title_norm TEXT, body_norm TEXT, priority INTEGER, outcome TEXT, "
+                      "partner INTEGER);"
+                      "CREATE INDEX IF NOT EXISTS toasts_seen_at ON toasts(seen_at);"
+                      "CREATE VIEW IF NOT EXISTS recent AS SELECT datetime(seen_at / 1000, 'unixepoch', "
+                      "'localtime') AS time, source, coalesce(package, '') AS package, app, title, body, outcome, "
+                      "partner, id FROM toasts ORDER BY seen_at DESC;") &&
+                  Prepare(add_,
+                          "INSERT OR REPLACE INTO toasts(id, seen_at, arrival, notification_id, aumid, source, "
+                          "package, app, title, body, title_norm, body_norm, priority, outcome, partner) "
+                          "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)") &&
+                  Prepare(enrich_,
+                          "UPDATE toasts SET arrival = ?2, notification_id = ?3, aumid = ?4, source = ?5, "
+                          "package = ?6, title_norm = ?7, body_norm = ?8 WHERE id = ?1") &&
+                  Prepare(outcome_,
+                          "UPDATE toasts SET outcome = coalesce(?2, outcome), partner = coalesce(?3, partner) "
+                          "WHERE id = ?1 AND (?4 = 0 OR outcome IN ('held', 'waiting'))");
+        if (!ok) {
+            Failed(db_ ? FromUtf8(errmsg(db_)).c_str() : L"the file can't be opened");
+            Close();
+            return false;
         }
-    } else {
-        Log(L"History off: %s", !loaded ? L"winsqlite3.dll unavailable" : L"the file can't be opened");
+        if (!announced_) {
+            Wh_Log(L"History: %s", path.c_str());
+        }
+        announced_ = true;
+        return true;
     }
-    if (ready) {
-        Log(L"History: %s", path.c_str());
+
+    void Close() {
+        for (sqlite3_stmt** stmt : {&add_, &enrich_, &outcome_}) {
+            if (*stmt) {
+                finalize(*stmt);
+                *stmt = nullptr;
+            }
+        }
+        if (db_) {
+            close(db_);
+            db_ = nullptr;
+        }
+        if (folder_ != INVALID_HANDLE_VALUE) {
+            CloseHandle(folder_);
+            folder_ = INVALID_HANDLE_VALUE;
+        }
+    }
+
+    // All of the entries or none. offs: g_historyOffs when they were read from the queue.
+    bool Write(const std::vector<HistoryEntry>& entries, int offs) {
+        // The write lock first: when another program holds it, this fails once instead of at every entry.
+        bool begun = Run("BEGIN IMMEDIATE");
+        bool ok = begun;
+        for (size_t i = 0; ok && i < entries.size(); i++) {
+            ok = WriteOne(entries[i]);
+        }
+        if (ok && g_historyOffs != offs) {  // turned off while waiting for the lock
+            Run("ROLLBACK");
+            return true;
+        }
+        ok = ok && Run("COMMIT");
+        if (!ok) {
+            Failed(FromUtf8(errmsg(db_)).c_str());
+            if (begun) {
+                Run("ROLLBACK");
+            }
+        } else {
+            failing_ = false;
+        }
+        return ok;
+    }
+
+    bool Prune(int days) {
+        return Run(("DELETE FROM toasts WHERE seen_at < " + std::to_string(UnixMs() - days * 86400000LL)).c_str());
+    }
+
+private:
+    static constexpr int kOk = 0, kDone = 101;
+    static constexpr int kBusyMs = 250;  // unloading the mod can wait for this
+
+    template <typename T>
+    bool Get(T& function, const char* name) {
+        *(void**)&function = (void*)GetProcAddress(module_, name);
+        return function != nullptr;
+    }
+    bool Run(const char* sql) { return exec(db_, sql, nullptr, nullptr, nullptr) == kOk; }
+    bool Prepare(sqlite3_stmt*& stmt, const char* sql) { return prepare_v2(db_, sql, -1, &stmt, nullptr) == kOk; }
+    void Failed(const wchar_t* why) {
+        if (!failing_) {  // it is tried again and again: say it once
+            Wh_Log(L"History can't be written, trying again later: %s", why);
+        }
+        failing_ = true;
+    }
+    void Text(sqlite3_stmt* stmt, int index, const std::wstring& value) {
+        if (value.empty()) {
+            bind_null(stmt, index);
+        } else {
+            bind_text16(stmt, index, value.c_str(), (int)(value.size() * sizeof(wchar_t)),
+                        (void (*)(void*))-1);  // SQLITE_TRANSIENT: copied
+        }
+    }
+    void Number(sqlite3_stmt* stmt, int index, long long value) {
+        if (value) {
+            bind_int64(stmt, index, value);
+        } else {
+            bind_null(stmt, index);
+        }
+    }
+    bool WriteOne(const HistoryEntry& e) {
+        sqlite3_stmt* stmt = e.kind == HistoryEntry::Add ? add_ : e.kind == HistoryEntry::Enrich ? enrich_ : outcome_;
+        bind_int64(stmt, 1, e.id);
+        if (e.kind == HistoryEntry::Add) {
+            bind_int64(stmt, 2, e.seenAt);
+            Number(stmt, 3, e.arrival);
+            Number(stmt, 4, e.dbId);
+            Text(stmt, 5, e.aumid);
+            Text(stmt, 6, SourceName(e.source));
+            Text(stmt, 7, e.package);
+            Text(stmt, 8, e.app);
+            Text(stmt, 9, e.title);
+            Text(stmt, 10, e.body);
+            Text(stmt, 11, e.titleNorm);
+            Text(stmt, 12, e.bodyNorm);
+            bind_int64(stmt, 13, e.priority ? 1 : 0);
+            Text(stmt, 14, e.outcome);
+            Number(stmt, 15, e.partner);
+        } else if (e.kind == HistoryEntry::Enrich) {
+            Number(stmt, 2, e.arrival);
+            Number(stmt, 3, e.dbId);
+            Text(stmt, 4, e.aumid);
+            Text(stmt, 5, SourceName(e.source));
+            Text(stmt, 6, e.package);
+            Text(stmt, 7, e.titleNorm);
+            Text(stmt, 8, e.bodyNorm);
+        } else {
+            Text(stmt, 2, e.outcome);
+            Number(stmt, 3, e.partner);
+            bind_int64(stmt, 4, e.ifNotShown ? 1 : 0);
+        }
+        bool ok = step(stmt) == kDone;
+        reset(stmt);
+        return ok;
+    }
+
+    HMODULE module_ = nullptr;
+    bool loaded_ = false, failing_ = false, announced_ = false;
+    HANDLE folder_ = INVALID_HANDLE_VALUE;  // see HistoryFolder
+    sqlite3* db_ = nullptr;
+    sqlite3_stmt *add_ = nullptr, *enrich_ = nullptr, *outcome_ = nullptr;
+
+    int (*open_v2)(const char*, sqlite3**, int, const char*) = nullptr;
+    int (*exec)(sqlite3*, const char*, int (*)(void*, int, char**, char**), void*, char**) = nullptr;
+    int (*prepare_v2)(sqlite3*, const char*, int, sqlite3_stmt**, const char**) = nullptr;
+    int (*bind_int64)(sqlite3_stmt*, int, long long) = nullptr;
+    int (*bind_text16)(sqlite3_stmt*, int, const void*, int, void (*)(void*)) = nullptr;
+    int (*bind_null)(sqlite3_stmt*, int) = nullptr;
+    int (*step)(sqlite3_stmt*) = nullptr;
+    int (*reset)(sqlite3_stmt*) = nullptr;
+    int (*finalize)(sqlite3_stmt*) = nullptr;
+    int (*close)(sqlite3*) = nullptr;
+    int (*busy_timeout)(sqlite3*, int) = nullptr;
+    const char* (*errmsg)(sqlite3*) = nullptr;
+};
+
+// Read on its own, not with the card window's settings: turning the history off must work without a card window too.
+void LoadHistorySetting() {
+    int days = std::clamp(Wh_GetIntSetting(L"history.days"), 0, 3650);
+    if (days <= 0) {
+        std::lock_guard<std::mutex> lock(g_historyMutex);
+        g_historyOffs++;
+        g_historyQueue.clear();
+        g_historyDays = 0;
     } else {
+        g_historyDays = days;
+    }
+    if (g_historyEvent) {
+        SetEvent(g_historyEvent);  // turned on: open the file; turned off: close it
+    }
+}
+
+DWORD WINAPI HistoryThread(LPVOID) {
+    HistoryDb db;
+    if (!db.Loaded()) {
         g_historyBroken = true;
         std::lock_guard<std::mutex> lock(g_historyMutex);
         g_historyQueue.clear();
+        return 0;
     }
-
-    auto text = [&](sqlite3_stmt* stmt, int index, const std::wstring& value) {
-        if (value.empty()) {
-            sql.bind_null(stmt, index);
-        } else {
-            sql.bind_text16(stmt, index, value.c_str(), (int)(value.size() * sizeof(wchar_t)),
-                            (void (*)(void*))-1);  // SQLITE_TRANSIENT: copied
-        }
-    };
-    auto number = [&](sqlite3_stmt* stmt, int index, long long value) {
-        if (value) {
-            sql.bind_int64(stmt, index, value);
-        } else {
-            sql.bind_null(stmt, index);
-        }
-    };
-    auto prune = [&] {
-        if (int days = g_historyDays; days > 0) {
-            std::string sqlText =
-                "DELETE FROM toasts WHERE seen_at < " + std::to_string(UnixMs() - days * 86400000LL) + ";";
-            sql.exec(db, sqlText.c_str(), nullptr, nullptr, nullptr);
-        }
-    };
-    if (ready) {
-        prune();
-    }
-    ULONGLONG prunedAt = GetTickCount64();
-    constexpr ULONGLONG kPruneMs = 60 * 60 * 1000;
-    HANDLE waits[] = {g_stopEvent, g_historyEvent};
-    bool stopping = false;
-    while (ready && !stopping) {
-        stopping = WaitForMultipleObjects(2, waits, FALSE, (DWORD)kPruneMs) == WAIT_OBJECT_0;
-        std::vector<HistoryEntry> batch;
+    constexpr ULONGLONG kRetryMs = 5000, kPruneMs = 60 * 60 * 1000;
+    std::vector<HistoryEntry> batch;           // read from the queue, not written yet
+    ULONGLONG retryAt = 0, pruneAt = 0;        // after a failure; the next removal of old entries
+    int offs = g_historyOffs;                  // as of the entries in batch
+    HANDLE waits[] = {g_historyStop, g_historyEvent};
+    for (bool stopping = false; !stopping;) {
+        ULONGLONG now = GetTickCount64(), next = std::max(retryAt, batch.empty() ? pruneAt : 0);
+        DWORD wait = g_historyDays <= 0 || !g_historyUsed ? INFINITE : next > now ? (DWORD)(next - now) : 0;
+        stopping = WaitForMultipleObjects(2, waits, FALSE, wait) == WAIT_OBJECT_0;
         {
             std::lock_guard<std::mutex> lock(g_historyMutex);
-            batch.swap(g_historyQueue);
-        }
-        if (!batch.empty()) {
-            sql.exec(db, "BEGIN", nullptr, nullptr, nullptr);
-            for (auto& e : batch) {
-                sqlite3_stmt* stmt = e.kind == HistoryEntry::Add ? add : e.kind == HistoryEntry::Enrich ? enrich
-                                                                                                         : outcome;
-                sql.bind_int64(stmt, 1, e.id);
-                if (e.kind == HistoryEntry::Add) {
-                    sql.bind_int64(stmt, 2, e.seenAt);
-                    number(stmt, 3, e.arrival);
-                    number(stmt, 4, e.dbId);
-                    text(stmt, 5, e.aumid);
-                    text(stmt, 6, SourceName(e.source));
-                    text(stmt, 7, e.package);
-                    text(stmt, 8, e.app);
-                    text(stmt, 9, e.title);
-                    text(stmt, 10, e.body);
-                    text(stmt, 11, e.titleNorm);
-                    text(stmt, 12, e.bodyNorm);
-                    sql.bind_int64(stmt, 13, e.priority ? 1 : 0);
-                    text(stmt, 14, e.outcome);
-                    number(stmt, 15, e.partner);
-                } else if (e.kind == HistoryEntry::Enrich) {
-                    number(stmt, 2, e.arrival);
-                    number(stmt, 3, e.dbId);
-                    text(stmt, 4, e.aumid);
-                    text(stmt, 5, SourceName(e.source));
-                    text(stmt, 6, e.package);
-                    text(stmt, 7, e.titleNorm);
-                    text(stmt, 8, e.bodyNorm);
-                } else {
-                    text(stmt, 2, e.outcome);
-                    number(stmt, 3, e.partner);
-                }
-                sql.step(stmt);
-                sql.reset(stmt);
+            if (offs != g_historyOffs) {
+                offs = g_historyOffs;
+                batch.clear();
             }
-            if (sql.exec(db, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) {
-                Log(L"History: %zu entries not written: %s", batch.size(), FromUtf8(sql.errmsg(db)).c_str());
-                sql.exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
-            }
+            batch.insert(batch.end(), std::make_move_iterator(g_historyQueue.begin()),
+                         std::make_move_iterator(g_historyQueue.end()));
+            g_historyQueue.clear();
         }
-        if (GetTickCount64() - prunedAt >= kPruneMs) {
-            prune();
-            prunedAt = GetTickCount64();
+        int days = g_historyUsed ? g_historyDays.load() : 0;
+        if (days <= 0) {
+            // Off, or just turned off: nothing more is written, and the file is free to be deleted.
+            batch.clear();
+            db.Close();
+            retryAt = pruneAt = 0;
+            continue;
         }
-    }
-    for (sqlite3_stmt* stmt : {add, enrich, outcome}) {
-        if (stmt) {
-            sql.finalize(stmt);
+        if (batch.size() > kHistoryQueueMax) {
+            batch.erase(batch.begin(), batch.end() - kHistoryQueueMax);
         }
-    }
-    if (db) {
-        sql.close(db);
-    }
-    if (module) {
-        FreeLibrary(module);
+        now = GetTickCount64();
+        if (stopping ? batch.empty() : now < retryAt) {
+            continue;
+        }
+        if ((!db.IsOpen() && !db.Open()) || (!batch.empty() && !db.Write(batch, offs))) {
+            db.Close();  // a fresh start the next time
+            retryAt = now + kRetryMs;
+            continue;
+        }
+        batch.clear();
+        retryAt = 0;
+        if (now >= pruneAt && !stopping) {
+            pruneAt = now + (db.Prune(days) ? kPruneMs : kRetryMs);
+        }
     }
     return 0;
 }
@@ -2044,7 +2261,7 @@ HWND OpenCenter() {
         }
         Sleep(20);
     }
-    Log(L"The notification center didn't open");
+    Wh_Log(L"The notification center didn't open");
     SetCenterHidden(false);
     RestoreLostCenter(BannerProcess());  // the hook may have moved it off the screen meanwhile
     return nullptr;
@@ -2072,7 +2289,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
         Com<IUIAutomation> uia;
         if (FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation),
                                     reinterpret_cast<void**>(uia.put())))) {
-            Log(L"UI Automation unavailable");
+            Wh_Log(L"UI Automation unavailable");
             CoUninitialize();
             return 0;
         }
@@ -2086,6 +2303,10 @@ DWORD WINAPI WorkerThread(LPVOID) {
         }
         // Only now the card window may come (and with it the banner hiding): without a reader, banners stay.
         SetEvent(g_workerReady);
+        g_historyUsed = true;
+        if (g_historyEvent) {
+            SetEvent(g_historyEvent);
+        }
         auto classCondition = [&](const wchar_t* className, Com<IUIAutomationCondition>& condition) {
             VARIANT v{};
             v.vt = VT_BSTR;
@@ -2147,126 +2368,32 @@ DWORD WINAPI WorkerThread(LPVOID) {
         long long lastArrival = -1;
         std::vector<long long> seenAtLast;  // [Id]s already read at lastArrival (see NewStoredToasts)
 
-        // Phone Link duplicates (fork). Every toast with a database row that could be one copy of a pair waits here
-        // for kDupeKeepMs; its copy comes within kDupeWindow by ArrivalTime. Each toast pairs at most once. Both
-        // copies stay in pending, known or expired like any other toast (so a banner that comes late is matched to
-        // them), the one without a card marked suppressed (hidden on the banner).
-        struct Recent {
-            ToastInfo info;  // as it was then; its id finds it in pending, known or expired
-            ULONGLONG seenAt;
-        };
-        std::vector<Recent> recent;
-        auto findToast = [&](const std::wstring& id) -> ToastInfo* {
-            for (auto& p : pending) {
-                if (p.info.id == id) {
-                    return &p.info;
+        // Phone Link duplicates (fork). The worker only finds out which toasts are copies of one message; the card
+        // thread, which knows what has shown, decides which copy gets the card (see PairCards).
+        DupeFinder dupes;
+        auto setTwin = [&](long long serial, long long twin) {
+            auto set = [&](ToastInfo& info) {
+                if (info.serial == serial) {
+                    info.twin = twin;
                 }
+            };
+            for (auto& p : pending) {
+                set(p.info);
             }
             for (auto& k : known) {
-                if (k.info.id == id) {
-                    return &k.info;
-                }
+                set(k.info);
             }
             for (auto& e : expired) {
-                if (e.first.id == id) {
-                    return &e.first;
-                }
+                set(e.first);
             }
-            return nullptr;
+            HistoryOutcome(serial, L"", twin);
         };
-        // 1: its card shows (or comes with this pass), 0: no card now (gone, hidden, suppressed), -1: held back while
-        // the screen is off.
-        auto cardState = [&](const std::wstring& id) {
-            for (auto& p : pending) {
-                if (p.info.id == id) {
-                    return p.info.suppressed ? 0 : p.held ? -1 : 1;
-                }
-            }
-            for (auto& k : known) {
-                if (k.info.id == id) {
-                    return k.hidden ? 0 : 1;
-                }
-            }
-            return 0;
-        };
-        auto onBannerOnly = [&](const std::wstring& id) {
-            return std::any_of(known.begin(), known.end(), [&](const Known& k) { return k.info.id == id; });
-        };
-        auto suppress = [&](const std::wstring& id) {
-            for (auto& k : known) {
-                if (k.info.id == id) {
-                    k.hidden = true;
-                }
-            }
-            if (ToastInfo* t = findToast(id)) {
-                t->suppressed = true;
-            }
-        };
-        // A toast whose database row was just read (r: a copy of it): pair it with its copy if that came already.
-        // PC first: the phone's copy gets no card. Phone first: the PC's copy takes over the phone's card while it
-        // shows, else gets none (that message was shown already). Both held while the screen is off: only the PC's
-        // shows when it comes back on.
-        auto pairDuplicate = [&](const ToastInfo& r, ULONGLONG now) {
-            std::erase_if(recent, [&](const Recent& e) { return now - e.seenAt > kDupeKeepMs; });
-            if (!g_dupes || !DupeCandidate(r)) {
-                return;
-            }
-            auto best = recent.end();
-            long long bestGap = 0;
-            for (auto it = recent.begin(); it != recent.end(); ++it) {
-                const ToastInfo& e = it->info;
-                if (e.source == r.source || e.id == r.id) {
-                    continue;
-                }
-                long long gap = std::llabs(e.dupArrival - r.dupArrival);
-                if (gap > kDupeWindow ||
-                    !(r.source == kPhoneLink ? SameMessage(r, e) : SameMessage(e, r))) {
-                    continue;
-                }
-                if (best == recent.end() || gap < bestGap) {
-                    best = it;
-                    bestGap = gap;
-                }
-            }
-            if (best == recent.end()) {
-                recent.push_back({r, now});
-                return;
-            }
-            ToastInfo e = best->info;
-            recent.erase(best);
-            const ToastInfo& phone = r.source == kPhoneLink ? r : e;
-            const ToastInfo& pc = r.source == kPhoneLink ? e : r;
-            Log(L"Duplicate: %s (Phone Link, %s) and %s, %lld ms apart", phone.title.c_str(), phone.package.c_str(),
-                pc.app.c_str(), bestGap / 10000);
-            int phoneState = cardState(phone.id), pcState = cardState(pc.id);
-            if (r.source == kPhoneLink) {
-                // The PC's copy came first.
-                suppress(phone.id);
-                HistoryOutcome(phone.historyId, L"suppressed-duplicate", pc.historyId);
-                HistoryOutcome(pc.historyId, pcState < 0 ? L"held" : L"shown", phone.historyId);
-                Log(L"Duplicate: the Phone Link copy gets no card");
-            } else if (phoneState < 0) {
-                // Both held back (or the PC's came after the screen came back on): only the PC's shows.
-                suppress(phone.id);
-                HistoryOutcome(phone.historyId, L"suppressed-duplicate", pc.historyId);
-                HistoryOutcome(pc.historyId, pcState < 0 ? L"held" : L"shown", phone.historyId);
-                Log(L"Duplicate: the held Phone Link copy gets no card");
-            } else if (phoneState > 0 && pcState > 0) {
-                if (ToastInfo* t = findToast(pc.id); t && !onBannerOnly(pc.id)) {
-                    t->replaces = phone.id;  // its card takes the phone copy's place (see ApplySnapshot)
-                    Log(L"Duplicate: the PC copy takes over the Phone Link card");
-                } else {
-                    Log(L"Duplicate: the PC copy has its own card already, the Phone Link card goes");
-                }
-                suppress(phone.id);
-                HistoryOutcome(phone.historyId, L"replaced", pc.historyId);
-                HistoryOutcome(pc.historyId, L"shown", phone.historyId);
-            } else {
-                // The phone's card is gone (or the PC's copy is held while it still shows): shown once already.
-                suppress(pc.id);
-                HistoryOutcome(pc.historyId, L"suppressed-duplicate", phone.historyId);
-                HistoryOutcome(phone.historyId, L"shown", pc.historyId);
-                Log(L"Duplicate: the Phone Link copy was shown already, the PC copy gets no card");
+        auto pairDuplicate = [&](const ToastInfo& info, ULONGLONG now) {
+            long long serial = info.serial;
+            if (long long twin = g_dupes ? dupes.Twin(info, now) : 0) {
+                setTwin(serial, twin);
+                setTwin(twin, serial);
+                Wh_Log(L"Duplicate found: Phone Link and an app on this PC");
             }
         };
         NewStoredToasts(lastArrival, seenAtLast);
@@ -2345,7 +2472,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                     filled = SUCCEEDED(value->get_CurrentValue(&now)) && now && command.reply == now;
                     SysFreeString(now);
                 }
-                Log(L"Reply %s", filled ? L"put into the toast's reply box" : L"NOT put into the reply box");
+                Wh_Log(L"Reply %s", filled ? L"put into the toast's reply box" : L"NOT put into the reply box");
                 release(edits);
             }
             auto buttons = findChildren(toast, verbCondition.p);
@@ -2409,7 +2536,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                     item->Release();
                 }
             }
-            Log(L"Center %s %d: %s", done ? L"did" : L"didn't find", (int)command.action, info.title.c_str());
+            Wh_Log(L"Center %s %d: %s", done ? L"did" : L"didn't find", (int)command.action, info.title.c_str());
             CloseCenter(hwnd);
             return done;
         };
@@ -2484,13 +2611,21 @@ DWORD WINAPI WorkerThread(LPVOID) {
                 lastDbRead = now;
             }
             for (auto& info : stored) {
+                // A banner toast that has its row already is another toast, unless the app sent the very same again.
                 auto onBanner = std::find_if(known.begin(), known.end(), [&](const Known& k) {
-                    return SameToast(info, k.info.title, k.info.text);
+                    if (ExactToast(info, k.info.title, k.info.text)) {
+                        return !k.info.dupArrival || k.info.aumid == info.aumid;
+                    }
+                    // Only alike at the start: not when another new row is the exact one.
+                    return !k.info.dupArrival && SameToast(info, k.info.title, k.info.text) &&
+                           std::none_of(stored.begin(), stored.end(), [&](const ToastInfo& other) {
+                               return ExactToast(other, k.info.title, k.info.text);
+                           });
                 });
                 bool shown = onBanner != known.end();
                 bool off = g_screenOff;
-                Log(L"Stored toast %s: %s (%zu chars)%s", info.app.c_str(), info.title.c_str(), info.text.size(),
-                    shown ? L" (already on the banner)" : off ? L" (screen off: kept back)" : L"");
+                Wh_Log(L"Stored toast %s: %s (%zu chars)%s", info.app.c_str(), info.title.c_str(), info.text.size(),
+                       shown ? L" (already on the banner)" : off ? L" (screen off: kept back)" : L"");
                 if (shown) {
                     // The banner came first: its toast learns where it comes from (fork).
                     ToastInfo& k = onBanner->info;
@@ -2504,13 +2639,13 @@ DWORD WINAPI WorkerThread(LPVOID) {
                         if (k.aumid.empty()) {
                             k.aumid = info.aumid;
                         }
-                        HistoryEnrich(k.historyId, info);
+                        HistoryEnrich(k.serial, info);
                         pairDuplicate(k, now);
                     }
                 } else {
-                    info.historyId = NewHistoryId();
+                    info.serial = NewSerial();
                     pending.push_back({info, off ? 0 : now + cardMs(), off});
-                    HistoryAdd(info, off ? L"held" : L"shown");
+                    HistoryAdd(info, off ? L"held" : L"waiting");
                     pairDuplicate(info, now);
                 }
             }
@@ -2533,7 +2668,8 @@ DWORD WINAPI WorkerThread(LPVOID) {
             for (auto it = pending.begin(); it != pending.end();) {
                 // The app took its toast back (a call answered or declined in the app, a message read): no card.
                 if (it->info.dbId && std::find(taken.begin(), taken.end(), it->info.dbId) != taken.end()) {
-                    Log(L"Stored toast removed by the app: %s", it->info.title.c_str());
+                    Wh_Log(L"Stored toast removed by the app: %s", it->info.title.c_str());
+                    HistoryOutcome(it->info.serial, L"withdrawn", 0, true);
                     it = pending.erase(it);
                     continue;
                 }
@@ -2556,7 +2692,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                 it = pending.erase(it);
             }
             if (released) {
-                Log(L"Screen back on: %d kept toasts shown together", released);
+                Wh_Log(L"Screen back on: %d kept toasts shown together", released);
             }
             // Windows plays a long queue for minutes after the screen came on.
             std::erase_if(expired, [&](const auto& e) {
@@ -2611,12 +2747,22 @@ DWORD WINAPI WorkerThread(LPVOID) {
                             // is gone, none comes back).
                             std::wstring image;
                             bool imageIsIcon = false;
+                            bool continues = false;  // it takes over the card of a waiting toast
+                            // The whole text first: two messages can start alike.
                             auto waiting = std::find_if(pending.begin(), pending.end(), [&](const Pending& p) {
-                                return SameToast(p.info, title, text);
+                                return ExactToast(p.info, title, text);
                             });
                             auto gone = std::find_if(expired.begin(), expired.end(), [&](const auto& e) {
-                                return SameToast(e.first, title, text);
+                                return ExactToast(e.first, title, text);
                             });
+                            if (waiting == pending.end() && gone == expired.end()) {
+                                waiting = std::find_if(pending.begin(), pending.end(), [&](const Pending& p) {
+                                    return SameToast(p.info, title, text);
+                                });
+                                gone = std::find_if(expired.begin(), expired.end(), [&](const auto& e) {
+                                    return SameToast(e.first, title, text);
+                                });
+                            }
                             if (waiting != pending.end() && waiting->held) {
                                 // The banner shows it with the screen off: no card now, it waits with the others.
                                 info.id = waiting->info.id;
@@ -2625,6 +2771,7 @@ DWORD WINAPI WorkerThread(LPVOID) {
                                 InheritDupe(info, waiting->info);
                                 hidden = true;
                             } else if (waiting != pending.end()) {
+                                continues = true;
                                 info.id = waiting->info.id;
                                 info.arrival = waiting->info.arrival;
                                 info.dbId = waiting->info.dbId;
@@ -2635,7 +2782,6 @@ DWORD WINAPI WorkerThread(LPVOID) {
                                 info.sound = waiting->info.sound;
                                 info.appSound = waiting->info.appSound;
                                 InheritDupe(info, waiting->info);
-                                hidden = info.suppressed;  // a Phone Link duplicate: no card (fork)
                                 until = waiting->until;
                                 pending.erase(waiting);
                             } else if (gone != expired.end()) {
@@ -2649,9 +2795,11 @@ DWORD WINAPI WorkerThread(LPVOID) {
                             auto old = std::find_if(known.begin(), known.end(),
                                                     [&](const Known& k) { return k.info.id == info.id; });
                             if (old != known.end()) {
+                                // The same toast in a new element. Its old one was hidden while the screen was off,
+                                // but by now its card shows.
                                 info = old->info;
-                                hidden = old->hidden;
-                                until = old->until;
+                                hidden = old->hidden && !continues;
+                                until = continues ? until : old->until;
                             } else {
                                 info.image = !image.empty() ? image : FindAvatar(info.title, info.text, &info);
                                 info.imageIsIcon = !image.empty() && imageIsIcon;
@@ -2674,18 +2822,18 @@ DWORD WINAPI WorkerThread(LPVOID) {
                                 info.hasInput = !edits.empty();
                                 release(edits);
                                 info.placeholder = ChildName(element, editCondition.p);
-                                if (!info.historyId) {
+                                if (!info.serial) {
                                     // Only on the banner so far: where it comes from is known once its database
                                     // row comes (see the stored toasts above).
-                                    info.historyId = NewHistoryId();
-                                    HistoryAdd(info, hidden ? L"held" : L"shown");
+                                    info.serial = NewSerial();
+                                    HistoryAdd(info, L"waiting");
                                 }
-                                Log(L"Toast %s: %s (%zu chars) [%s] %d buttons%s%s", info.app.c_str(), info.title.c_str(),
-                                    info.text.size(), info.image.c_str(), (int)info.buttons.size(),
-                                    info.hasInput ? L", reply box" : L"",
-                                    hidden                              ? L" (its card already went)"
-                                    : info.id.rfind(L"stored#", 0) == 0 ? L" (continues its card)"
-                                                                        : L"");
+                                Wh_Log(L"Toast %s: %s (%zu chars) [%s] %d buttons%s%s", info.app.c_str(), info.title.c_str(),
+                                       info.text.size(), info.image.c_str(), (int)info.buttons.size(),
+                                       info.hasInput ? L", reply box" : L"",
+                                       hidden                              ? L" (its card already went)"
+                                       : info.id.rfind(L"stored#", 0) == 0 ? L" (continues its card)"
+                                                                           : L"");
                             }
                         }
                         // Its card ends on time unless it waits to be handled (the card keeps itself while the user
@@ -2721,13 +2869,15 @@ DWORD WINAPI WorkerThread(LPVOID) {
                 }
             }
             for (auto& p : pending) {
-                if (!p.held && !p.info.suppressed) {
+                if (!p.held) {
                     infos.push_back(p.info);
                 }
             }
             bool changed = infos.size() != lastSent.size() ||
                            !std::equal(infos.begin(), infos.end(), lastSent.begin(),
-                                       [](const ToastInfo& a, const ToastInfo& b) { return a.id == b.id; });
+                                       [](const ToastInfo& a, const ToastInfo& b) {
+                                           return a.id == b.id && a.twin == b.twin;
+                                       });
             if (changed) {
                 {
                     std::lock_guard<std::mutex> lock(g_mutex);
@@ -2878,7 +3028,6 @@ void LoadSettings() {
     s.holdScreenOff = Wh_GetIntSetting(L"stacking.screenOff") != 0;
     s.soundCooldown = Wh_GetIntSetting(L"sound.cooldown") != 0;
     g_dupes = Wh_GetIntSetting(L"behavior.phoneLinkDuplicates") != 0;
-    g_historyDays = std::clamp(Wh_GetIntSetting(L"history.days"), 0, 3650);
     s.soundFile = StringSetting(L"sound.file");
     if (s.soundFile.size() >= 2 && s.soundFile.front() == L'"' && s.soundFile.back() == L'"') {
         s.soundFile = s.soundFile.substr(1, s.soundFile.size() - 2);  // "Copy as path" adds quotes
@@ -2938,12 +3087,12 @@ void LoadSettings() {
     if (g_explorer) {  // only the shell's Explorer draws cards; the other process needs no list
         LoadMutedForever();
     }
-    Log(L"Settings: theme %d, size %d%%, %d lines, width %d, %s monitor, corner %s%s, stack %d within %llu s, "
-        L"actions %d, priority %d #%06X, %d rules",
-        (int)s.theme, (int)(s.zoom * 100 + 0.5f), (int)s.maxLines, (int)s.width,
-        s.cursorMonitor ? L"cursor" : L"primary", s.top ? L"top" : L"bottom",
-        s.center ? L"Center" : s.left ? L"Left" : L"Right", s.stackMode, s.stackWindowMs / 1000,
-        s.showActions, s.highlightPriority, s.priorityColor, (int)s.rules.size());
+    Wh_Log(L"Settings: theme %d, size %d%%, %d lines, width %d, %s monitor, corner %s%s, stack %d within %llu s, "
+           L"actions %d, priority %d #%06X, %d rules",
+           (int)s.theme, (int)(s.zoom * 100 + 0.5f), (int)s.maxLines, (int)s.width,
+           s.cursorMonitor ? L"cursor" : L"primary", s.top ? L"top" : L"bottom",
+           s.center ? L"Center" : s.left ? L"Left" : L"Right", s.stackMode, s.stackWindowMs / 1000,
+           s.showActions, s.highlightPriority, s.priorityColor, (int)s.rules.size());
 }
 
 // Black cards in dark mode, white ones in light mode.
@@ -3030,7 +3179,7 @@ void LoadMutedForever() {
     if (Wh_GetIntValue(kUnmuteSeenKey, 0) != unmuteAll) {
         Wh_SetIntValue(kUnmuteSeenKey, unmuteAll);
         Wh_SetIntValue(kMutedForeverCountKey, 0);
-        Log(L"Unmuted all apps muted for good");
+        Wh_Log(L"Unmuted all apps muted for good");
         return;
     }
     int count = Wh_GetIntValue(kMutedForeverCountKey, 0);
@@ -3118,6 +3267,7 @@ constexpr ULONGLONG kCopiedMs = 900;
 
 std::vector<Card> g_cards;
 std::vector<std::wstring> g_skipped;  // ids of toasts shown without a card (see ApplySnapshot)
+std::vector<long long> g_hadCard;     // serials of the toasts that got a card, the newest last (see PairCards)
 Hit g_hover;
 Theme g_theme = kDark;
 HMONITOR g_monitor = nullptr;  // where the current stack is shown
@@ -3251,7 +3401,7 @@ ID2D1Bitmap* LoadShellIcon(const std::wstring& path) {
             DeleteObject(hbitmap);
         }
         if (!source) {
-            Log(L"No Start menu icon: %s", path.c_str());
+            Wh_Log(L"No Start menu icon: %s", path.c_str());
         }
         g_iconCache.push_back({key, source});
     }
@@ -3304,7 +3454,7 @@ ID2D1Bitmap* LoadBitmap(const std::wstring& path) {
         }
     }
     if (!bitmap) {
-        Log(L"Loading the avatar failed: %s", path.c_str());
+        Wh_Log(L"Loading the avatar failed: %s", path.c_str());
     }
     for (IUnknown* object : std::initializer_list<IUnknown*>{converter, scaler, frame, decoder}) {
         if (object) {
@@ -3603,7 +3753,8 @@ Card* StackFront(const Card& card, ULONGLONG now) {
 }
 
 // A card for a toast, with the settings and the app's rule applied (not laid out yet).
-Card NewCard(const ToastInfo& info, const AppRule& rule) {
+Card NewCard(const ToastInfo& info) {
+    AppRule rule = RuleFor(info.app);
     Card card;
     card.info = info;
     if (!g_settings.showActions || !rule.buttons) {
@@ -3618,7 +3769,7 @@ Card NewCard(const ToastInfo& info, const AppRule& rule) {
             card.code = code;
             card.copyButton = (int)card.info.buttons.size();
             card.info.buttons.push_back(CopyWord() + L" " + code);
-            Log(L"Code found: copy button");
+            Wh_Log(L"Code found: copy button");
         }
     }
     card.showAvatar = g_settings.showAvatars && rule.avatar;
@@ -3627,50 +3778,92 @@ Card NewCard(const ToastInfo& info, const AppRule& rule) {
     return card;
 }
 
-// Phone Link duplicates (fork): the PC's copy of a message takes over the card the phone's copy got, in place: same
-// spot, same stack count, no sound and no cooldown step, but its own text, buttons and reply box, so clicks and
-// replies go to the app on this PC. Only a card that shows and isn't being used (typed into, mute list open, a code
-// copied, folded into a newer one); otherwise the PC's copy gets no card (that message was shown already).
-void TakeOverCards(const std::vector<ToastInfo>& snapshot) {
+bool Skipped(const std::wstring& id) {
+    return std::find(g_skipped.begin(), g_skipped.end(), id) != g_skipped.end();
+}
+
+// The app's rule or a mute from a card's moon button: its toasts get no cards.
+bool NoCards(const std::wstring& app) {
+    return RuleFor(app).mute || AppMuted(app);
+}
+
+bool HadCard(long long serial) {
+    return std::find(g_hadCard.begin(), g_hadCard.end(), serial) != g_hadCard.end();
+}
+
+void GotCard(const ToastInfo& info) {
+    if (g_hadCard.size() >= 2000) {
+        g_hadCard.erase(g_hadCard.begin(), g_hadCard.begin() + 1000);
+    }
+    g_hadCard.push_back(info.serial);
+    HistoryOutcome(info.serial, L"shown", info.twin);
+}
+
+// Phone Link duplicates (fork): one card for the two copies of a message (ToastInfo::twin). A copy goes without a card
+// only when the other one had a card or gets it now, so a muted, withdrawn or held copy never takes the message with
+// it.
+//
+// The phone's copy: does the PC's have the card, or get it with this snapshot?
+bool PcCopyShows(const ToastInfo& phone, const std::vector<ToastInfo>& snapshot) {
+    if (phone.source != kPhoneLink || !phone.twin) {
+        return false;
+    }
+    return HadCard(phone.twin) || std::any_of(snapshot.begin(), snapshot.end(), [&](const ToastInfo& t) {
+               return t.serial == phone.twin && !Skipped(t.id) && !NoCards(t.app);
+           });
+}
+
+// The PC's copy, when the phone's had a card first: it takes that card over in place: same spot, same stack count, no
+// sound and no cooldown step, but its own text, buttons and reply box, so clicks and replies go to the app on this PC.
+// Not a card that is gone or in use (typed into, mute list open, a code copied, folded into a newer one): the PC's copy
+// then gets none, as the message was shown.
+void PairCards(const std::vector<ToastInfo>& snapshot, ULONGLONG now) {
     for (auto& info : snapshot) {
-        if (info.replaces.empty() ||
-            std::any_of(g_cards.begin(), g_cards.end(), [&](const Card& c) { return c.info.id == info.id; }) ||
-            std::find(g_skipped.begin(), g_skipped.end(), info.id) != g_skipped.end()) {
+        if (info.source != kNative || !info.twin || !HadCard(info.twin)) {
             continue;
         }
-        auto target = std::find_if(g_cards.begin(), g_cards.end(), [&](const Card& c) {
-            return c.info.id == info.replaces;
+        auto phone = std::find_if(g_cards.begin(), g_cards.end(), [&](const Card& c) {
+            return c.info.serial == info.twin;
         });
-        AppRule rule = RuleFor(info.app);
-        bool usable = target != g_cards.end() && !target->goneAt && !target->foldedAt && !target->info.inputFocused &&
-                      target->info.inputValue.empty() && !target->muteOpen && !target->mutedAt && !target->copiedAt &&
-                      !target->waitsForUser;
-        if (!usable || rule.mute || AppMuted(info.app)) {
-            g_skipped.push_back(info.id);
-            HistoryOutcome(info.historyId, L"suppressed-duplicate");
-            if (target != g_cards.end()) {
-                HistoryOutcome(target->info.historyId, L"shown");
+        bool usable = phone != g_cards.end() && !phone->goneAt && !phone->foldedAt && !phone->info.inputFocused &&
+                      phone->info.inputValue.empty() && !phone->muteOpen && !phone->mutedAt && !phone->copiedAt &&
+                      !phone->waitsForUser;
+        if (HadCard(info.serial)) {
+            // Both got a card before the PC's copy was in the database: the phone's goes.
+            if (usable) {
+                phone->goneAt = now;
+                g_skipped.push_back(phone->info.id);
+                HistoryOutcome(info.twin, L"replaced", info.serial);
             }
-            Log(L"Duplicate: the Phone Link card can't be taken over (%s): no card for the PC copy",
-                target == g_cards.end() ? L"gone" : !usable ? L"in use or folded" : L"the PC app is muted");
             continue;
         }
-        Card card = NewCard(info, rule);
-        card.shownAt = target->shownAt;
-        card.top = target->top;
-        card.edgeFrom = target->edgeFrom;
-        card.edgeTo = target->edgeTo;
-        card.shiftAt = target->shiftAt;
-        card.burst = target->burst;
+        if (Skipped(info.id) || NoCards(info.app)) {
+            continue;  // muted: the phone's card stays (see ApplySnapshot)
+        }
+        if (!usable) {
+            g_skipped.push_back(info.id);
+            HistoryOutcome(info.serial, L"duplicate", info.twin);
+            continue;
+        }
+        Card card = NewCard(info);
+        card.shownAt = phone->shownAt;
+        card.top = phone->top;
+        card.edgeFrom = phone->edgeFrom;
+        card.edgeTo = phone->edgeTo;
+        card.shiftAt = phone->shiftAt;
+        card.burst = phone->burst;
         for (auto& c : g_cards) {
-            if (c.foldedInto == target->info.id) {
+            if (c.foldedInto == phone->info.id) {
                 c.foldedInto = info.id;  // the cards folded behind it stay behind it
             }
         }
+        g_skipped.push_back(phone->info.id);
+        HistoryOutcome(info.twin, L"replaced", info.serial);
+        GotCard(info);
         LayoutCard(card);
-        ReleaseCard(*target);
-        *target = std::move(card);
-        Log(L"Duplicate: %s took over the Phone Link card", info.app.c_str());
+        ReleaseCard(*phone);
+        *phone = std::move(card);
+        Wh_Log(L"Duplicate: %s took over the Phone Link card", info.app.c_str());
     }
 }
 
@@ -3681,7 +3874,7 @@ void ApplySnapshot() {
         snapshot = g_snapshot;
     }
     ULONGLONG now = NowMs();
-    TakeOverCards(snapshot);  // before the phone copies' cards go (their toasts left the snapshot)
+    PairCards(snapshot, now);
     for (auto& card : g_cards) {
         // A card being typed into stays until the typing ends (EndTyping applies the snapshot again).
         // A just-muted card keeps its note for kMutedMs (Render closes it).
@@ -3700,13 +3893,17 @@ void ApplySnapshot() {
     std::vector<std::pair<const ToastInfo*, float>> sounds;  // new cards' toasts and their cooldown volume
     for (auto& info : snapshot) {
         bool have = std::any_of(g_cards.begin(), g_cards.end(), [&](const Card& c) { return c.info.id == info.id; });
-        if (have || std::find(g_skipped.begin(), g_skipped.end(), info.id) != g_skipped.end()) {
+        if (have || Skipped(info.id)) {
             continue;
         }
-        AppRule rule = RuleFor(info.app);
-        if (rule.mute || AppMuted(info.app)) {
+        if (NoCards(info.app)) {
             g_skipped.push_back(info.id);
-            HistoryOutcome(info.historyId, L"muted");
+            HistoryOutcome(info.serial, L"muted");
+            continue;
+        }
+        if (PcCopyShows(info, snapshot)) {
+            g_skipped.push_back(info.id);
+            HistoryOutcome(info.serial, L"duplicate", info.twin);
             continue;
         }
         // A new stack follows the cursor's monitor and the current theme; a growing one stays where it is.
@@ -3716,8 +3913,9 @@ void ApplySnapshot() {
             g_monitor = g_settings.cursorMonitor ? MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) : nullptr;
             g_theme = CurrentTheme();
         }
-        Card card = NewCard(info, rule);
+        Card card = NewCard(info);
         card.shownAt = now;
+        GotCard(info);
         if (Card* front = StackFront(card, now)) {
             // The older card folds behind the new one (it stays in the notification center, and the banner may
             // still list it: no card of its own again).
@@ -3728,7 +3926,7 @@ void ApplySnapshot() {
             front->goneAt = now;  // removed once it has sunk in (also one whose toast the app just replaced)
             front->foldedAt = now;
             front->foldedInto = card.info.id;
-            Log(L"Stacked %s: %d in a row", card.info.app.c_str(), card.burst);
+            Wh_Log(L"Stacked %s: %d in a row", card.info.app.c_str(), card.burst);
         }
         LayoutCard(card);
         g_cards.push_back(card);
@@ -4277,11 +4475,11 @@ void MuteApp(Card& clicked, ULONGLONG minutes) {
     if (minutes == kMuteForever) {
         g_mutedForever.push_back(app);
         SaveMutedForever();
-        Log(L"Muted %s for good", app.c_str());
+        Wh_Log(L"Muted %s for good", app.c_str());
         clicked.mutedNote = PolishUI() ? L"Wyciszono na stałe" : L"Muted for good";
     } else {
         g_muted.push_back({app, GetTickCount64() + minutes * 60 * 1000});
-        Log(L"Muted %s for %llu min", app.c_str(), minutes);
+        Wh_Log(L"Muted %s for %llu min", app.c_str(), minutes);
         MutedUntilNote(clicked, minutes);
     }
     clicked.mutedAt = now;
@@ -4396,7 +4594,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (IsEqualGUID(setting->PowerSetting, kDisplayState) && setting->DataLength >= sizeof(DWORD)) {
                     bool off = *(const DWORD*)setting->Data == 0;  // 1 on, 2 dimmed
                     if (g_displayOff != off) {
-                        Log(L"Screen %s", off ? L"off" : L"on");
+                        Wh_Log(L"Screen %s", off ? L"off" : L"on");
                     }
                     g_displayOff = off;
                     g_screenOff = off && g_settings.holdScreenOff;
@@ -4409,7 +4607,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 UnhookWinEvent(g_eventHook);
             }
             g_eventHook = HookBannerEvents();
-            Log(L"Watching ShellExperienceHost %lu", g_shellPid.load());
+            Wh_Log(L"Watching ShellExperienceHost %lu", g_shellPid.load());
             return 0;
         case WM_APP_SETTINGS:
             // Size, lines, colors and avatars change the cards already shown.
@@ -4666,15 +4864,15 @@ DWORD WINAPI UiThread(LPVOID) {
     HANDLE waits[] = {g_stopEvent, g_workerReady, g_workerThread};
     bool workerReady = WaitForMultipleObjects(3, waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
     if (!workerReady) {
-        Log(L"No card window: the worker didn't start");
+        Wh_Log(L"No card window: the worker didn't start");
     } else if (!CreateResources()) {
-        Log(L"Direct2D/DirectWrite unavailable");
+        Wh_Log(L"Direct2D/DirectWrite unavailable");
     } else if (!RegisterClassW(&wc)) {
-        Log(L"Registering the window class failed (%lu)", GetLastError());
+        Wh_Log(L"Registering the window class failed (%lu)", GetLastError());
     } else {
         g_window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kWindowClass,
                                    kCardTitle, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, wc.hInstance, nullptr);
-        Log(L"Card window %p (error %lu)", g_window.load(), g_window ? 0 : GetLastError());
+        Wh_Log(L"Card window %p (error %lu)", g_window.load(), g_window ? 0 : GetLastError());
         // Out-of-context window events arrive through this thread's message loop.
         g_eventHook = HookBannerEvents();
         // Tells when the screen goes off and on (and its state now, right away).
@@ -4729,8 +4927,9 @@ bool StartCards() {
     }
     // History (fork): its own thread, started first so the others can queue from the start; the cards work
     // without it.
+    g_historyStop = CreateEvent(nullptr, TRUE, FALSE, nullptr);
     g_historyEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-    if (g_historyEvent) {
+    if (g_historyStop && g_historyEvent) {
         g_historyThread = CreateThread(nullptr, 0, HistoryThread, nullptr, 0, nullptr);
     }
     // The worker first: the card thread waits for it (see UiThread).
@@ -4750,12 +4949,19 @@ void StopCards() {
     if (g_stopEvent) {
         SetEvent(g_stopEvent);
     }
-    for (HANDLE* handle :
-         {&g_uiThread, &g_workerThread, &g_historyThread, &g_historyEvent, &g_wakeEvent, &g_workerReady, &g_stopEvent}) {
+    for (HANDLE thread : {g_uiThread, g_workerThread}) {
+        if (thread) {
+            WaitForSingleObject(thread, INFINITE);
+        }
+    }
+    // Last, so that it can write what they queued while ending. It tries a locked file only for a moment.
+    if (g_historyThread) {
+        SetEvent(g_historyStop);
+        WaitForSingleObject(g_historyThread, INFINITE);
+    }
+    for (HANDLE* handle : {&g_uiThread, &g_workerThread, &g_historyThread, &g_historyEvent, &g_historyStop, &g_wakeEvent,
+                           &g_workerReady, &g_stopEvent}) {
         if (*handle) {
-            if (handle == &g_uiThread || handle == &g_workerThread || handle == &g_historyThread) {
-                WaitForSingleObject(*handle, INFINITE);
-            }
             CloseHandle(*handle);
             *handle = nullptr;
         }
@@ -4787,7 +4993,7 @@ HANDLE WINAPI CreateFileW_Hook(LPCWSTR name, DWORD access, DWORD share, LPSECURI
         if (n > media.size() + 4 && _wcsnicmp(name, media.c_str(), media.size()) == 0 &&
             _wcsicmp(name + n - 4, L".wav") == 0 && !wcschr(file, L'\\') && _wcsnicmp(file, L"Alarm", 5) != 0 &&
             _wcsnicmp(file, L"Ring", 4) != 0 && FindWindowW(kWindowClass, nullptr)) {
-            Log(L"Banner sound muted");
+            Wh_Log(L"Banner sound muted");
             SetLastError(ERROR_FILE_NOT_FOUND);
             return INVALID_HANDLE_VALUE;
         }
@@ -4814,19 +5020,25 @@ BOOL Wh_ModInit() {
         }
     }
     g_explorer = explorer;
-    Log(L"Loaded in %s", base);
+    Wh_Log(L"Loaded in %s", base);
     return TRUE;
 }
 
 void Wh_ModAfterInit() {
     HideExistingBanner();
     LoadSettings();
+    if (g_explorer) {
+        LoadHistorySetting();
+    }
     if (g_explorer && !StartCards()) {
-        Log(L"Starting the cards failed");
+        Wh_Log(L"Starting the cards failed");
     }
 }
 
 void Wh_ModSettingsChanged() {
+    if (g_explorer) {
+        LoadHistorySetting();
+    }
     if (!g_explorer) {
         LoadSettings();  // ShellExperienceHost: only the sound mode matters here (see g_soundMode)
     } else if (HWND window = g_window) {
